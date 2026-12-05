@@ -1,0 +1,33 @@
+name: Native API compatibility and package
+
+on:
+  push:
+    branches: [main, feat/native-companion-api]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: node --test tests/native-provider-api.test.mjs
+      - run: npm test
+      - run: node scripts/build-release.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: powertools-native-api-${{ runner.os }}-${{ github.sha }}
+          path: dist/*
+          retention-days: 14

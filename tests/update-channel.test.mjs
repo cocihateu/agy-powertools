@@ -142,7 +142,7 @@ test('native host uses the saved channel for startup, manual checks, localizatio
     get: () => ({ ...stored.get(), updateChannel: channel }),
     set(patch) { channel = patch.updateChannel; return this.get(); }
   };
-  const origin = 'https://127.0.0.1:5131', beta = '99.1.0-beta.1', stable = '99.0.0';
+  const origin = 'https://127.0.0.1:5131', beta = '99.1.0-native.1', stable = '99.0.0-native.1';
   const urls = [];
   t.mock.method(globalThis, 'fetch', async url => {
     if (url.startsWith('http://127.0.0.1:12367/')) return Response.json([{
@@ -150,7 +150,7 @@ test('native host uses the saved channel for startup, manual checks, localizatio
       webSocketDebuggerUrl: 'ws://127.0.0.1:12367/devtools/page/a'
     }]);
     urls.push(url);
-    if (url.endsWith('/releases?per_page=10')) return Response.json([{ tag_name: 'v' + beta, prerelease: true }]);
+    if (url.endsWith('/releases?per_page=10')) return Response.json([{ tag_name: 'v' + (channel === 'beta' ? beta : stable), prerelease: true }]);
     if (url.endsWith('/releases/latest')) return Response.json({ tag_name: 'v' + stable });
     if (url.endsWith('/v' + beta + '/docs/README_FR.md')) return new Response('### v' + beta + '\nNotes FR');
     assert.fail(url);
@@ -195,9 +195,9 @@ test('native host uses the saved channel for startup, manual checks, localizatio
     const switched = await request('update.autoCheck');
     assert.equal(switched.version, stable);
     assert.equal(switched.dismissedVersion, '');
-    assert.equal(switched.prerelease, false);
-    assert.equal(urls.filter(url => url.endsWith('?per_page=10')).length, 2);
-    assert.equal(urls.at(-1).endsWith('/releases/latest'), true);
+    assert.equal(switched.prerelease, true);
+    assert.equal(urls.filter(url => url.endsWith('?per_page=10')).length, 3);
+    assert.equal(urls.at(-1).endsWith('/releases?per_page=10'), true);
   } finally {
     await host();
     rmSync(home, { recursive: true, force: true });
@@ -244,7 +244,7 @@ test('real createSettingsStore persists updateChannel end-to-end across settings
       id: 'w', type: 'page', title: 'Antigravity', url: origin + '/c/a',
       webSocketDebuggerUrl: 'ws://127.0.0.1:12368/devtools/page/a'
     }]);
-    if (url.endsWith('/releases?per_page=10')) return Response.json([{ tag_name: 'v99.2.0-beta.1', prerelease: true }]);
+    if (url.endsWith('/releases?per_page=10')) return Response.json([{ tag_name: stored.get().updateChannel === 'beta' ? 'v99.2.0-native.1' : 'v99.1.0-native.1', prerelease: true }]);
     if (url.endsWith('/releases/latest')) return Response.json({ tag_name: 'v99.1.0' });
     assert.fail(url);
   });
@@ -277,11 +277,11 @@ test('real createSettingsStore persists updateChannel end-to-end across settings
     };
     const setBeta = await request('settings.set', { settings: { updateChannel: 'beta' } });
     assert.equal(setBeta.updateChannel, 'beta');
-    assert.equal((await request('update.autoCheck')).version, '99.2.0-beta.1');
+    assert.equal((await request('update.autoCheck')).version, '99.2.0-native.1');
     const resetRes = await request('settings.reset');
     assert.equal(resetRes.updateChannel, 'stable');
     assert.equal(JSON.parse(readFileSync(file, 'utf8')).latest, null);
-    assert.equal((await request('update.autoCheck')).version, '99.1.0');
+    assert.equal((await request('update.autoCheck')).version, '99.1.0-native.1');
     const importRes = await request('settings.import', {
       payload: { format: 'agy-powertools-settings', schemaVersion: 1, settings: { updateChannel: 'beta' } }
     });

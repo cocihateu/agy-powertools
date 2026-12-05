@@ -1,0 +1,63 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { NATIVE_PROVIDER_API_VERSION } from './native-providers.mjs';
+import hostUpdate from './host-update.cjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+let activeProfile;
+const restricted = { multiAccount: false, autoSwitchAccount: false, accountSwitcher: false, macAutoRelaunch: false, autoInstallUpdates: false, externalSubagents: false, syncEnabled: false, includeCliUsage: false, autoAllow: false };
+function absolute(value, label) { if (typeof value !== 'string' || !path.isAbsolute(value)) throw Error(`${label} must be an absolute path`); return path.resolve(value); }
+function accountAdapter() {
+  const state = () => ({ accounts: [], activeId: '', supported: false });
+  const api = { list: state, listAsync: async () => state(), count: () => 0, canRecordQuota: email => Boolean(email), syncActive: state, syncActiveAsync: async () => state(), previousWorkingAccount: () => null, recordQuotaSnapshot() {} };
+  return new Proxy(api, { get(target, key) { if (key === 'then') return undefined; return target[key] || (() => { throw Error('This host manages account credentials; Powertools account operations are unavailable.'); }); } });
+}
+export async function startDesktopHost({ apiVersion, profileDir, sessionDataDir, appDataDir, dataDir, restart, onStatus = () => {}, env = process.env, ...unexpected }) {
+  if (apiVersion !== NATIVE_PROVIDER_API_VERSION) throw Error('Unsupported desktop host API');
+  if (Object.keys(unexpected).length) throw Error('Unknown desktop host options');
+  if (typeof restart !== 'function') throw Error('Host must provide its own restart callback');
+  const profile = absolute(profileDir, 'profileDir');
+  if (activeProfile) throw Error('A desktop host integration is already active in this process');
+  const session = absolute(sessionDataDir, 'sessionDataDir');
+  const appData = absolute(appDataDir, 'appDataDir');
+  const data = absolute(dataDir, 'dataDir');
+  for (const dir of [session, appData]) {
+    const relative = path.relative(profile, dir);
+    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) throw Error('Host session/app data must stay within its profile');
+  }
+  const portFile = path.join(session, 'DevToolsActivePort');
+  const maintenanceHome = path.join(data, 'maintenance-home');
+  fs.mkdirSync(path.join(maintenanceHome, '.gemini'), { recursive: true, mode: 0o700 });
+  if (env.ANTIGRAVITY_APP_DATA_DIR && path.resolve(env.ANTIGRAVITY_APP_DATA_DIR) !== appData) throw Error('Process is bound to a different host profile');
+  Object.assign(env, { ANTIGRAVITY_APP_DATA_DIR: appData, ANTIGRAVITY_USER_DATA_DIR: profile, ANTIGRAVITY_CDP_PORT_FILE: portFile });
+  // The session parser uses process.env. This API is intentionally one host per process.
+  for (const key of ['ANTIGRAVITY_APP_DATA_DIR', 'ANTIGRAVITY_USER_DATA_DIR', 'ANTIGRAVITY_CDP_PORT_FILE']) {
+    if (process.env[key] && process.env[key] !== env[key] && key === 'ANTIGRAVITY_APP_DATA_DIR') throw Error('Process is bound to a different host profile');
+    process.env[key] = env[key];
+  }
+  const [{ startNativeIntegration }, { createSettingsStore, DEFAULT_SETTINGS }, { parseSessionData }] = await Promise.all([
+    import('../lib/native-host.mjs'), import('../lib/settings.mjs'), import('../lib/session-parser.mjs'),
+  ]);
+  const raw = createSettingsStore(data);
+  const managed = Object.fromEntries(Object.entries(restricted).filter(([key]) => Object.hasOwn(DEFAULT_SETTINGS, key)));
+  const constrain = value => ({ ...value, ...managed });
+  const settings = {
+    get: () => constrain(raw.get()),
+    set(patch) { for (const [key, value] of Object.entries(patch || {})) if (Object.hasOwn(managed, key) && value !== managed[key]) throw Error(`${key} is managed by the host`); return constrain(raw.set({ ...patch, ...managed })); },
+    reset() { raw.reset(); return this.set(managed); },
+  };
+  const unavailable = () => { throw Error('Use the host or the standalone Powertools installer for this operation; no original client will be modified.'); };
+  const launcher = { inspect: () => ({ exists: false, supported: false, managedByHost: true }), create: unavailable, remove: unavailable, reveal: unavailable };
+  const runtime = startNativeIntegration({
+    parseSessionData, portFile, dataDir: data, pluginDir: root, home: maintenanceHome, env, wsl: false,
+    settings, accountsStore: accountAdapter(), windowsLauncher: launcher, macLauncher: launcher,
+    scheduleRelaunch() { restart(); return { scheduled: true, confirmed: true, scope: 'host' }; },
+    verifyRelaunch: async value => value,
+    installUpdate: ({ expectedVersion } = {}) => hostUpdate.stageHostUpdate({ pluginDir: root, dataDir: data, expectedVersion, restart }),
+    onMissingDebugPort() { onStatus('waiting-for-host-debug-port'); },
+    onStatus,
+  });
+  activeProfile = profile;
+  return Object.freeze({ apiVersion: 1, ready: runtime.ready, health: () => runtime.health(), close: async () => { try { await runtime(); } finally { activeProfile = undefined; } }, settings });
+}

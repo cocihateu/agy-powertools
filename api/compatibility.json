@@ -1,0 +1,8 @@
+{
+  "nativeProviderApi": 1,
+  "desktopHostApi": 1,
+  "networkApi": 1,
+  "updateApi": 1,
+  "protocol": "gemini-cloud-code-json-v1",
+  "releaseRepository": "cocihateu/agy-powertools"
+}
