@@ -892,7 +892,8 @@ test('host accounts list reconciles stable metadata ids and strict supported hos
   assert.equal(result.canRecordQuota, true);
   assert.equal(result.confirmedQuotaEmail, 'one@example.com');
   assert.equal(f.store.canRecordQuota('one@example.com', { multiAccountEnabled: false }), true);
-  assert.equal(f.store.canRecordQuota('two@example.com', { multiAccountEnabled: false }), false);
+  assert.equal(f.store.canRecordQuota('two@example.com', { multiAccountEnabled: false }), true);
+  assert.equal(f.store.canRecordQuota('two@example.com', { multiAccountEnabled: true }), false);
   result = await f.store.syncActiveAsync({ email: 'two@example.com', name: 'Wrong', groups: [] });
   assert.equal(result.canRecordQuota, false);
   assert.equal(result.credentialMismatch.credentialEmail, 'one@example.com');
@@ -904,7 +905,8 @@ test('host accounts list reconciles stable metadata ids and strict supported hos
   assert.equal(result.canRecordQuota, false);
   assert.equal(result.vaultReason, 'Unavailable');
   assert.equal(result.accounts.length, 2);
-  assert.equal(f.store.canRecordQuota('one@example.com', { multiAccountEnabled: false }), false);
+  assert.equal(f.store.canRecordQuota('one@example.com', { multiAccountEnabled: false }), true);
+  assert.equal(f.store.canRecordQuota('one@example.com'), false);
   f.listing = { supported: true, accounts: [{ email: 'one@example.com', current: true }, { email: 'two@example.com', current: true }] };
   assert.equal((await f.store.syncActiveAsync({ email: 'one@example.com' })).canRecordQuota, false);
   const reread = await f.store.listAsync();
@@ -1143,7 +1145,7 @@ test('host accounts preserves absent historical metadata and counts missing cred
   assert.equal((await f.store.listAsync()).accounts.find(a => a.id === two.id).hasCredential, true);
 });
 
-test('host accounts add accepts optional reload and honors no-relaunch while retaining pending verification', async t => {
+test('host accounts add accepts optional reload and honors no-relaunch without dangling pending switch', async t => {
   const f = hostAccountsFixture(t);
   const { accounts: [one, two] } = await f.store.listAsync();
   await f.store.prepareAdd({ pendingAlias: 'No restart' });
@@ -1152,7 +1154,8 @@ test('host accounts add accepts optional reload and honors no-relaunch while ret
   assert.equal(result.ok, true);
   assert.equal(result.relaunching, false);
   assert.equal(result.manualRestartRequired, false);
-  assert.equal(result.switchPending, true);
+  assert.equal(result.switchPending, undefined);
+  assert.equal(result.activeId, two.id);
   assert.equal(f.calls.some(c => c[0] === 'reloadActive'), false);
   await f.store.syncActiveAsync({ email: two.email });
   await f.store.prepareAdd();
@@ -1162,7 +1165,8 @@ test('host accounts add accepts optional reload and honors no-relaunch while ret
   assert.equal(result.ok, true);
   assert.equal(result.relaunching, false);
   assert.equal(result.manualRestartRequired, false);
-  assert.equal(result.switchPending, true);
+  assert.equal(result.switchPending, undefined);
+  assert.equal(result.activeId, one.id);
 });
 
 test('host accounts add throws when UI claims a new login but host is still previous', async t => {
@@ -1361,4 +1365,47 @@ test('host accounts auto candidates use upstream quota group ranking and exclude
   assert.equal(JSON.stringify(gemini).includes('secretToken'), false);
   gemini.candidate.alias = 'Mutated copy';
   assert.notEqual(f.store.list().accounts.find(a => a.email === 'gemini@example.com').alias, 'Mutated copy');
+});
+
+
+test('host accounts single-account quota fallback works before identity synchronization', t => {
+  const f = hostAccountsFixture(t);
+  assert.equal(f.store.canRecordQuota('one@example.com', { multiAccountEnabled: false }), true);
+  assert.equal(f.store.canRecordQuota('one@example.com'), false);
+});
+
+test('host accounts stale pending expires for switch, recovery and add without bypassing live pending', async t => {
+  for (const operation of ['switch', 'restore', 'add']) {
+    const f = hostAccountsFixture(t);
+    const { accounts: [one, two] } = await f.store.listAsync();
+    await f.store.syncActiveAsync({ email: one.email });
+    const first = await f.store.switchAccount(two.id);
+    assert.equal(first.account.lastUsedAtMs, 100_000);
+    const invoke = () => operation === 'switch' ? f.store.switchAccount(one.id)
+      : operation === 'restore' ? f.store.restorePreviousAccount(one.id) : f.store.prepareAdd({ pendingAlias: 'New' });
+    await assert.rejects(invoke(), /正在切换账号/);
+    f.advance(20_000);
+    const result = await invoke();
+    assert.equal(result.ok, true);
+    if (operation === 'add') assert.equal(result.switchPending, undefined);
+    else assert.equal(result.account.lastUsedAtMs, 120_000);
+  }
+});
+
+test('host accounts non-reload add selects new account without leaving pending switch', async t => {
+  for (const optionalReload of [true, false]) {
+    const f = hostAccountsFixture(t);
+    const { accounts: [one, two] } = await f.store.listAsync();
+    await f.store.prepareAdd({ pendingAlias: 'New account' });
+    f.listing.accounts.forEach(a => { a.current = a.email === two.email; });
+    if (!optionalReload) delete f.api.reloadActive;
+    f.advance(50);
+    const added = await f.store.completeAdd({ email: two.email, prevEmail: one.email, triggerRelaunch: optionalReload ? false : true });
+    assert.equal(added.relaunching, false);
+    assert.equal(added.switchPending, undefined);
+    assert.equal(added.activeId, two.id);
+    assert.equal(added.account.lastUsedAtMs, 100_050);
+    assert.equal(added.account.alias, 'New account');
+    assert.equal(f.calls.some(c => c[0] === 'reloadActive'), false);
+  }
 });

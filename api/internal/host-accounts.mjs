@@ -122,7 +122,12 @@ export function createHostAccountsStore(directory, { hostAccounts, now = () => D
   function targetOf(state, id) { const target = state.accounts.find(a => a.id === id); if (!target) throw new Error('账号不存在'); return target; }
   function remember(state, account) { if (account?.hasCredential && !account.disabled) state.recoverySlot = { id: account.id }; }
   function pending(state, account, { manual = true } = {}) { state.pendingSwitch = { targetId: account.id, targetEmail: account.email, atMs: now(), manual }; confirmedEmail = ''; save(state); }
-  function assertIdle(state) { if (state.pendingSwitch) throw new Error('正在切换账号，请稍候'); }
+  function assertIdle(state) {
+    if (!state.pendingSwitch) return;
+    if (now() - state.pendingSwitch.atMs < SETTLE_MS) throw new Error('正在切换账号，请稍候');
+    state.pendingSwitch = null;
+    save(state);
+  }
   function recovery(state) {
     const account = state.accounts.find(a => a.id === state.recoverySlot?.id);
     return capability.supported && account?.hasCredential && !account.disabled ? clone(account) : null;
@@ -132,7 +137,10 @@ export function createHostAccountsStore(directory, { hostAccounts, now = () => D
     async listAsync() { return response(await readHost()); },
     count: () => load().accounts.length,
     confirmedQuotaEmail: () => confirmedEmail,
-    canRecordQuota(email) { return Boolean(capability.supported && !load().pendingSwitch && confirmedEmail && emailOf(email) === confirmedEmail && currentEmail === confirmedEmail); },
+    canRecordQuota(email, { multiAccountEnabled = true } = {}) {
+      if (!multiAccountEnabled) return true;
+      return Boolean(capability.supported && !load().pendingSwitch && confirmedEmail && emailOf(email) === confirmedEmail && currentEmail === confirmedEmail);
+    },
     clearConfirmedQuota() { confirmedEmail = ''; },
     // Synchronous consumers only see already host-verified state; never trust a
     // renderer to establish an identity without an asynchronous host listing.
@@ -190,13 +198,18 @@ export function createHostAccountsStore(directory, { hostAccounts, now = () => D
       if (!target) throw new Error('Host current account unavailable');
       const previous = state.accounts.find(a => a.email === oldEmail);
       remember(state, previous);
-      // Keep the original UI active slot until the new desktop identity settles.
-      state.activeId = previous?.id || ''; pending(state, target);
+      const relaunching = triggerRelaunch !== false && typeof hostAccounts?.reloadActive === 'function';
       try {
-        const relaunching = triggerRelaunch !== false && typeof hostAccounts?.reloadActive === 'function';
-        if (relaunching) { reconcileMutation(state, await hostAccounts.reloadActive(newEmail)); requireSupported(); }
+        if (relaunching) {
+          // Keep the original UI active slot until the new desktop identity settles.
+          state.activeId = previous?.id || ''; pending(state, target);
+          reconcileMutation(state, await hostAccounts.reloadActive(newEmail)); requireSupported();
+        } else {
+          state.activeId = target.id; state.pendingSwitch = null;
+        }
         const latest = targetOf(state, target.id);
         if (alias) latest.alias = alias;
+        latest.lastUsedAtMs = now();
         state.pendingAlias = ''; save(state);
         return response(state, { ok: true, account: latest, relaunching, manualRestartRequired: false });
       } catch (error) { state.pendingSwitch = null; state.pendingAlias = ''; confirmedEmail = ''; save(state); throw error; }
@@ -220,11 +233,12 @@ export function createHostAccountsStore(directory, { hostAccounts, now = () => D
       try {
         if (typeof hostAccounts?.switchTo !== 'function') throw new Error('Host switchTo unavailable');
         reconcileMutation(state, await hostAccounts.switchTo(target.email)); requireSupported();
-        targetOf(state, accountId);
+        const latest = targetOf(state, accountId);
+        latest.lastUsedAtMs = ts;
         if (auto) state.lastAutoSwitchAtMs = ts;
         save(state);
         // switchTo owns its hot reload, even if this caller disabled a separate relaunch.
-        return response(state, { ok: true, account: targetOf(state, accountId), relaunching: true, manualRestartRequired: false });
+        return response(state, { ok: true, account: latest, relaunching: true, manualRestartRequired: false });
       } catch (error) { state.pendingSwitch = null; confirmedEmail = ''; save(state); throw error; }
     },
     renameAccount(accountId, alias = '') {
