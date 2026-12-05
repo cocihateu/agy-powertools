@@ -1,4 +1,4 @@
-name: Sync upstream without losing Native API
+name: Sync upstream and build compatible release
 
 on:
   workflow_dispatch:
@@ -14,16 +14,29 @@ jobs:
   sync:
     if: github.repository == 'cocihateu/agy-powertools'
     runs-on: ubuntu-latest
+    outputs:
+      synced: ${{ steps.push.outputs.synced }}
+      merged_sha: ${{ steps.push.outputs.merged_sha }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0
+          path: agy-powertools
+      - uses: actions/checkout@v4
+        with:
+          repository: cocihateu/agy-lab
+          ref: ${{ vars.LAB_NATIVE_REF || 'main' }}
+          path: agy-lab
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: npm
-      - name: Merge upstream into a candidate
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Merge upstream into main
+        working-directory: agy-powertools
         shell: bash
         run: |
           set -euo pipefail
@@ -33,7 +46,7 @@ jobs:
           git fetch upstream main
           if ! git merge --no-commit --no-ff upstream/main; then
             if ! node scripts/resolve-upstream-versions.mjs; then
-              echo '### Source conflicts require review — fork commits were preserved' >> "$GITHUB_STEP_SUMMARY"
+              echo '### Source conflicts require manual review — main was left untouched' >> "$GITHUB_STEP_SUMMARY"
               git diff --name-only --diff-filter=U >> "$GITHUB_STEP_SUMMARY"
               git merge --abort
               exit 1
@@ -42,29 +55,51 @@ jobs:
           if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
             git commit -m 'chore: merge upstream while preserving Native Provider API'
           fi
-      - name: Test candidate including API contract
-        run: |
-          npm ci --ignore-scripts
-          npm test
-          node scripts/build-release.mjs
-      - uses: actions/upload-artifact@v4
-        with:
-          name: upstream-candidate-${{ github.run_id }}
-          path: dist/*
-          retention-days: 14
-      - name: Publish tested candidate and merge link
+      - name: Test merged candidate
         shell: bash
         run: |
           set -euo pipefail
-          if [ "$(git rev-list --count origin/main..HEAD)" = 0 ]; then
-            echo '### Already synchronized; no candidate branch needed' >> "$GITHUB_STEP_SUMMARY"
+          if [ "$(git -C agy-powertools rev-list --count origin/main..HEAD)" = "0" ]; then
+            echo 'Already up to date; skipping tests and release.'
             exit 0
           fi
-          branch="sync/upstream-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          git push origin "HEAD:refs/heads/$branch"
+          (
+            cd agy-powertools
+            npm ci --ignore-scripts
+            npm test
+            node scripts/build-release.mjs
+          )
+          (
+            cd agy-lab
+            node --test test/native-companion-contract.test.cjs
+            npm --prefix companions/agy-powertools-mods-native-models test
+          )
+      - name: Push merged commit directly to main
+        id: push
+        working-directory: agy-powertools
+        shell: bash
+        run: |
+          set -euo pipefail
+          ahead=$(git rev-list --count origin/main..HEAD)
+          if [ "$ahead" = "0" ]; then
+            echo "synced=false" >> "$GITHUB_OUTPUT"
+            echo '### Already up to date with upstream' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git push origin HEAD:refs/heads/main
+          sha=$(git rev-parse HEAD)
+          echo "synced=true" >> "$GITHUB_OUTPUT"
+          echo "merged_sha=$sha" >> "$GITHUB_OUTPUT"
           {
-            echo '### Tested upstream candidate is ready'
-            echo 'The fork commits were preserved. Review and merge this candidate to trigger the compatible release build.'
-            echo "[Open comparison and create pull request](https://github.com/$GITHUB_REPOSITORY/compare/main...$branch?expand=1)"
-            echo 'No force-push, automatic main merge, or pull-request creation permission is used.'
+            echo '### Synced upstream into main and triggered compatible release build'
+            echo "Merged commit: \`$sha\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    needs: sync
+    if: needs.sync.outputs.synced == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/native-release.yml
+    with:
+      ref: ${{ needs.sync.outputs.merged_sha }}

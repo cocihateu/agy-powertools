@@ -72,8 +72,14 @@ test('startDesktopHost enables opt-in autoAllow while keeping host-managed restr
 
   const afterReset = runtime.settings.reset();
   assert.equal(afterReset.autoAllow, false);
+  assert.equal(afterReset.autoCheckUpdates, false);
+  assert.equal(afterReset.updateChannel, 'stable');
 
-  for (const restrictedKey of ['multiAccount', 'autoInstallUpdates', 'externalSubagents', 'syncEnabled']) {
+  assert.throws(
+    () => runtime.settings.set({ updateChannel: 'beta' }),
+    /updateChannel is managed by the host/
+  );
+  for (const restrictedKey of ['multiAccount', 'autoCheckUpdates', 'autoInstallUpdates', 'externalSubagents', 'syncEnabled']) {
     assert.throws(
       () => runtime.settings.set({ [restrictedKey]: true }),
       new RegExp(`${restrictedKey} is managed by the host`)
