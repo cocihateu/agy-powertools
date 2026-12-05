@@ -6,6 +6,8 @@ import { NATIVE_PROVIDER_API_VERSION } from './native-providers.mjs';
 import hostUpdate from './host-update.cjs';
 import { createHostWindowsLauncher } from './internal/host-launcher.mjs';
 import { setHostNetworkSettings } from './network.mjs';
+import { resolveConversationServiceConfig } from '../lib/conversation-title-translator.mjs';
+import { createNativeDeclarationCache } from '../lib/native-cache.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let activeProfile;
@@ -33,11 +35,16 @@ export async function startDesktopHost({ apiVersion, profileDir, sessionDataDir,
   const maintenanceHome = path.join(data, 'maintenance-home');
   fs.mkdirSync(path.join(maintenanceHome, '.gemini'), { recursive: true, mode: 0o700 });
   if (env.ANTIGRAVITY_APP_DATA_DIR && path.resolve(env.ANTIGRAVITY_APP_DATA_DIR) !== appData) throw Error('Process is bound to a different host profile');
-  Object.assign(env, { ANTIGRAVITY_APP_DATA_DIR: appData, ANTIGRAVITY_USER_DATA_DIR: profile, ANTIGRAVITY_CDP_PORT_FILE: portFile });
+  Object.assign(env, { ANTIGRAVITY_APP_DATA_DIR: appData, ANTIGRAVITY_USER_DATA_DIR: profile, ANTIGRAVITY_CDP_PORT_FILE: portFile, AGY_POWERTOOLS_DATA_DIR: data });
   // The session parser uses process.env. This API is intentionally one host per process.
-  for (const key of ['ANTIGRAVITY_APP_DATA_DIR', 'ANTIGRAVITY_USER_DATA_DIR', 'ANTIGRAVITY_CDP_PORT_FILE']) {
+  for (const key of ['ANTIGRAVITY_APP_DATA_DIR', 'ANTIGRAVITY_USER_DATA_DIR', 'ANTIGRAVITY_CDP_PORT_FILE', 'AGY_POWERTOOLS_DATA_DIR']) {
     if (process.env[key] && process.env[key] !== env[key] && key === 'ANTIGRAVITY_APP_DATA_DIR') throw Error('Process is bound to a different host profile');
     process.env[key] = env[key];
+  }
+  const hostEnv = { ...env };
+  if (env === process.env) {
+    delete hostEnv.ANTIGRAVITY_LS_ADDRESS;
+    delete hostEnv.ANTIGRAVITY_CSRF_TOKEN;
   }
   const [{ startNativeIntegration }, { createSettingsStore, DEFAULT_SETTINGS }, { parseSessionData }] = await Promise.all([
     import('../lib/native-host.mjs'), import('../lib/settings.mjs'), import('../lib/session-parser.mjs'),
@@ -53,15 +60,61 @@ export async function startDesktopHost({ apiVersion, profileDir, sessionDataDir,
   const unavailable = () => { throw Error('Use the host or the standalone Powertools installer for this operation; no original client will be modified.'); };
   const macLauncher = { inspect: () => ({ exists: false, supported: false, managedByHost: true }), create: unavailable, remove: unavailable, reveal: unavailable };
   const windowsLauncher = createHostWindowsLauncher({ execPath: process.execPath, home: os.homedir(), env, dataDir: data });
+  const discover = createNativeDeclarationCache({ directory: path.join(data, 'native-components') });
   const runtime = startNativeIntegration({
-    parseSessionData, portFile, dataDir: data, pluginDir: root, home: maintenanceHome, env, wsl: false, matchLoopbackHub: true,
+    parseSessionData, portFile, dataDir: data, pluginDir: root, home: maintenanceHome, userHome: os.homedir(), env: hostEnv, wsl: false, matchLoopbackHub: true, discover,
     settings, accountsStore: accountAdapter(), windowsLauncher, macLauncher,
     scheduleRelaunch() { restart(); return { scheduled: true, confirmed: true, scope: 'host' }; },
     verifyRelaunch: async value => value,
     installUpdate: ({ expectedVersion } = {}) => hostUpdate.stageHostUpdate({ pluginDir: root, dataDir: data, expectedVersion, restart, home: maintenanceHome, env }),
+    getUpdateStatus: (_home, currentVersion) => hostUpdate.readPendingHostUpdateStatus({ dataDir: data, currentVersion }),
     onMissingDebugPort() { onStatus('waiting-for-host-debug-port'); },
     onStatus,
   });
+  const setConversationService = ({ address, csrfToken } = {}) => {
+    const validated = resolveConversationServiceConfig({
+      ANTIGRAVITY_LS_ADDRESS: address,
+      ANTIGRAVITY_CSRF_TOKEN: csrfToken
+    });
+    if (validated) {
+      const nextAddress = validated.baseUrl;
+      const nextToken = validated.csrfToken;
+      if (hostEnv.ANTIGRAVITY_LS_ADDRESS === nextAddress && hostEnv.ANTIGRAVITY_CSRF_TOKEN === nextToken) {
+        return { configured: true, address: nextAddress };
+      }
+      if (hostEnv.ANTIGRAVITY_LS_ADDRESS || hostEnv.ANTIGRAVITY_CSRF_TOKEN) {
+        delete hostEnv.ANTIGRAVITY_LS_ADDRESS;
+        delete hostEnv.ANTIGRAVITY_CSRF_TOKEN;
+        runtime.syncTitleRenamer?.();
+      }
+      hostEnv.ANTIGRAVITY_LS_ADDRESS = nextAddress;
+      hostEnv.ANTIGRAVITY_CSRF_TOKEN = nextToken;
+      runtime.syncTitleRenamer?.();
+      return { configured: true, address: nextAddress };
+    }
+    if (hostEnv.ANTIGRAVITY_LS_ADDRESS || hostEnv.ANTIGRAVITY_CSRF_TOKEN) {
+      delete hostEnv.ANTIGRAVITY_LS_ADDRESS;
+      delete hostEnv.ANTIGRAVITY_CSRF_TOKEN;
+      runtime.syncTitleRenamer?.();
+    }
+    return { configured: false, address: '' };
+  };
   activeProfile = profile;
-  return Object.freeze({ apiVersion: 1, ready: runtime.ready, check: () => runtime.check(), health: () => runtime.health(), close: async () => { try { await runtime(); } finally { activeProfile = undefined; } }, settings });
+  return Object.freeze({
+    apiVersion: 1,
+    ready: runtime.ready,
+    check: () => runtime.check(),
+    health: () => runtime.health(),
+    setConversationService,
+    close: async () => {
+      try {
+        delete hostEnv.ANTIGRAVITY_LS_ADDRESS;
+        delete hostEnv.ANTIGRAVITY_CSRF_TOKEN;
+        await runtime();
+      } finally {
+        activeProfile = undefined;
+      }
+    },
+    settings
+  });
 }

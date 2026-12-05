@@ -51,7 +51,7 @@ async function stageHostUpdate({pluginDir,dataDir,expectedVersion,restart,fetche
  const releaseLock=acquireUpdateLock(dataDir);let stage;
  try{
   if(fs.existsSync(pending))throw Error('An update is already staged; restart this host');
-  const updates=await import('../lib/updates.mjs');const pkg=await import('../lib/package.mjs');const fetchImpl=fetcher||updates.createUpdateFetcher({home,env});
+  const updates=await import('../lib/updates.mjs');const pkg=await import('../lib/package.mjs');const fetchImpl=fetcher||updates.createUpdateFetcher({dataDir,home,env});
   const release=await (checkRelease||updates.checkForUpdates)({currentVersion:current.version,project:{githubUrl:REPO,manualUpdatesOnly:true},fetcher:fetchImpl});
   if(release.status!=='available'||!release.canInstall||!release.asset)throw Error('No built compatible fork release is available');
   if(expectedVersion&&release.version!==expectedVersion)throw Error('Fork release changed; check again');
@@ -87,4 +87,14 @@ function applyPendingHostUpdate({pluginDir,dataDir}={}){
  try{fs.renameSync(plan.stage,root);}catch(error){fs.renameSync(plan.backup,root);throw error;}
  fs.unlinkSync(file);return {applied:true,version:plan.version,backup:plan.backup};
 }
-module.exports={stageHostUpdate,applyPendingHostUpdate,compatible,acquireUpdateLock};
+function readPendingHostUpdateStatus({dataDir,currentVersion=''}={}){
+ try{
+  const file=pendingFile(dataDir);if(!fs.existsSync(file))return {status:'idle'};
+  const stat=fs.lstatSync(file);if(!stat.isFile()||stat.isSymbolicLink()||stat.size>1024*1024)return {status:'idle'};
+  const plan=JSON.parse(fs.readFileSync(file,'utf8'));
+  if(!plan||plan.format!==1||typeof plan.version!=='string'||!plan.version)return {status:'idle'};
+  if(currentVersion&&plan.version===currentVersion)return {status:'idle'};
+  return {status:'completed',version:plan.version,restartRequired:true};
+ }catch{return {status:'idle'};}
+}
+module.exports={stageHostUpdate,applyPendingHostUpdate,readPendingHostUpdateStatus,compatible,acquireUpdateLock};

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -71,6 +71,42 @@ test('real database metrics, complete branch boundary, invalid IDs and transcrip
 test('hooks stay valid and data-only, including inherited sidecar environment',()=>{
   const result=spawnSync(process.execPath,['scripts/telemetry-hook.mjs','PreInvocation'],{input:JSON.stringify({invocationNum:0}),encoding:'utf8',env:{...process.env,ANTIGRAVITY_SIDECAR_WEB_PORT:'9999'}});
   assert.equal(result.status,0);assert.deepEqual(JSON.parse(result.stdout),{});assert.equal(result.stderr,'');
+});
+
+test('telemetry-hook honors AGY_POWERTOOLS_DATA_DIR settings.json for host isolation', () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-hook-datadir-'));
+  try {
+    const disabledDataDir = join(root, 'disabled-data');
+    const enabledDataDir = join(root, 'enabled-data');
+    const disabledLogs = join(root, 'logs-disabled');
+    const enabledLogs = join(root, 'logs-enabled');
+    mkdirSync(disabledDataDir, { recursive: true });
+    mkdirSync(enabledDataDir, { recursive: true });
+    mkdirSync(disabledLogs, { recursive: true });
+    mkdirSync(enabledLogs, { recursive: true });
+    writeFileSync(join(disabledDataDir, 'settings.json'), JSON.stringify({ enabled: false }));
+    writeFileSync(join(enabledDataDir, 'settings.json'), JSON.stringify({ enabled: true }));
+
+    const off = spawnSync(process.execPath, ['scripts/telemetry-hook.mjs', 'PreInvocation'], {
+      input: JSON.stringify({ transcriptPath: join(disabledLogs, 'transcript.jsonl'), conversationId: 'conv-off', invocationNum: 1 }),
+      encoding: 'utf8',
+      env: { ...process.env, AGY_POWERTOOLS_DATA_DIR: disabledDataDir }
+    });
+    assert.equal(off.status, 0);
+    assert.equal(existsSync(join(disabledLogs, 'powertools-telemetry.jsonl')), false);
+
+    const on = spawnSync(process.execPath, ['scripts/telemetry-hook.mjs', 'PreInvocation'], {
+      input: JSON.stringify({ transcriptPath: join(enabledLogs, 'transcript.jsonl'), conversationId: 'conv-on', invocationNum: 2 }),
+      encoding: 'utf8',
+      env: { ...process.env, AGY_POWERTOOLS_DATA_DIR: enabledDataDir }
+    });
+    assert.equal(on.status, 0);
+    assert.equal(existsSync(join(enabledLogs, 'powertools-telemetry.jsonl')), true);
+    const written = JSON.parse(readFileSync(join(enabledLogs, 'powertools-telemetry.jsonl'), 'utf8').trim());
+    assert.equal(written.conversationId, 'conv-on');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('a retried request does not fail a running turn, and genuine termination remains visible',()=>{

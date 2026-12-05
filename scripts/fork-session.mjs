@@ -5,7 +5,11 @@ import { parseSessionData } from '../sidecars/inspector/main.mjs';
 
 const port = Number(readFileSync(devToolsPortFile(), 'utf8').split('\n')[0]);
 const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-const target = targets.find(isHubTarget);
+const target = targets.find(isHubTarget) || (
+  process.env.AGY_POWERTOOLS_HOST_MODE === 'lab-api-v1'
+    ? targets.find(t => t?.type === 'page' && /^https:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):/i.test(t?.url || ''))
+    : null
+);
 if (!target) throw new Error('请先打开 Antigravity 会话');
 const conversationId = process.argv[2] || new URL(target.url).pathname.match(/^\/c\/([^/]+)/)?.[1];
 if (!conversationId) throw new Error('没有选中的会话');

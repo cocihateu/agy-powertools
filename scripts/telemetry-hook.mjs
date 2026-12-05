@@ -13,7 +13,8 @@ process.stdin.on('end', () => {
     const logPath = payload.transcriptPath
       ? join(dirname(payload.transcriptPath), 'powertools-telemetry.jsonl')
       : payload.artifactDirectoryPath ? join(payload.artifactDirectoryPath, '.system_generated', 'logs', 'powertools-telemetry.jsonl') : null;
-    if (logPath && createSettingsStore().get().enabled) {
+    const dataDir = (process.env.AGY_POWERTOOLS_DATA_DIR || '').trim() || undefined;
+    if (logPath && createSettingsStore(dataDir).get().enabled) {
       mkdirSync(dirname(logPath), { recursive: true });
       appendFileSync(logPath, JSON.stringify({
         pluginId:'agy-powertools',event: process.argv[2] || 'Unknown', ts: Date.now(), iso: new Date().toISOString(),

@@ -1183,3 +1183,38 @@ test('proxy URL normalization preserves password-only auth, maskProxyUrl always 
     await new Promise(resolve => fakeSocksProxy.close(resolve));
   }
 });
+
+test('resolveEffectiveProxyConfig and createProxyFetcher honor explicit dataDir settings.json when maintenanceHome has none', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-proxy-datadir-'));
+  const maintenanceHome = join(root, 'maintenance-home');
+  const hostDataDir = join(root, 'powertools');
+  mkdirSync(maintenanceHome, { recursive: true });
+  mkdirSync(hostDataDir, { recursive: true });
+  const proxy = await listenTcp(socket => {
+    socket.once('data', () => socket.end('HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nhostproxy'));
+  });
+  try {
+    const proxyUrl = `http://127.0.0.1:${proxy.port}`;
+    writeFileSync(join(hostDataDir, 'settings.json'), JSON.stringify({
+      proxyEnabled: true,
+      proxyUrl,
+      proxyBypass: '*.host.internal'
+    }));
+    const cfg = resolveEffectiveProxyConfig({ home: maintenanceHome, dataDir: hostDataDir, env: {} });
+    assert.equal(cfg.proxyUrl, proxyUrl);
+    assert.ok(cfg.bypass.includes('*.host.internal'));
+
+    const fetcher = createProxyFetcher({
+      home: maintenanceHome,
+      dataDir: hostDataDir,
+      env: {},
+      readSystemProxies: async () => [],
+      fallback: async () => new Response('direct')
+    });
+    assert.equal(await (await fetcher('http://remote.example/')).text(), 'hostproxy');
+    assert.equal(await (await fetcher('http://svc.host.internal/')).text(), 'direct');
+  } finally {
+    await proxy.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
