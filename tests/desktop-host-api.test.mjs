@@ -88,7 +88,13 @@ test('startDesktopHost enables opt-in autoAllow while keeping host-managed restr
     () => runtime.settings.set({ updateChannel: 'beta' }),
     /updateChannel is managed by the host/
   );
-  for (const restrictedKey of ['multiAccount', 'autoCheckUpdates', 'autoInstallUpdates', 'externalSubagents', 'syncEnabled']) {
+  const restored = runtime.settings.set({ syncEnabled: true, externalSubagents: true });
+  assert.equal(restored.syncEnabled, true);
+  assert.equal(restored.externalSubagents, true);
+  const restoredFile = JSON.parse(readFileSync(join(dataDir, 'settings.json'), 'utf8'));
+  assert.equal(restoredFile.syncEnabled, true);
+  assert.equal(restoredFile.externalSubagents, true);
+  for (const restrictedKey of ['multiAccount', 'accountSwitcher', 'autoSwitchAccount', 'autoCheckUpdates', 'autoInstallUpdates', 'macAutoRelaunch']) {
     assert.throws(
       () => runtime.settings.set({ [restrictedKey]: true }),
       new RegExp(`${restrictedKey} is managed by the host`)
@@ -663,7 +669,11 @@ test('startDesktopHost bridges ConversationService dynamically without leaking c
 
   const bound2 = runtime.setConversationService({ address: `http://127.0.0.1:${svc2.port}`, csrfToken: 'csrf-two' });
   assert.deepEqual(bound2, { configured: true, address: `http://127.0.0.1:${svc2.port}` });
-  await waitForCondition(() => convs2.get('conv-2').annotations.title === '第二个中文标题');
+  await waitForCondition(() => {
+    if (convs2.get('conv-2').annotations.title !== '第二个中文标题') return false;
+    const saved = JSON.parse(readFileSync(join(dataDir, 'title-translate-state.json'), 'utf8'));
+    return saved.processed.some(item => item.id === 'conv-2' && item.translatedTitle === '第二个中文标题');
+  });
   const state2 = JSON.parse(readFileSync(join(dataDir, 'title-translate-state.json'), 'utf8'));
   assert.ok(state2.processed.some(item => item.id === 'conv-2' && item.translatedTitle === '第二个中文标题'));
 
@@ -842,4 +852,513 @@ test('startNativeIntegration uses userHome for Codex quota and custom getUpdateS
 
   const updateReply = await rpc(2, { method: 'update.status' });
   assert.deepEqual(updateReply, { status: 'completed', version: '2.19.18-native.99', restartRequired: true });
+});
+
+// Host-owned accounts never expose or mutate credential storage from Powertools.
+import { createHostAccountsStore } from '../api/internal/host-accounts.mjs';
+function hostAccountsFixture(t, initial = [
+  { email: 'one@example.com', current: true },
+  { email: 'two@example.com', current: false }
+]) {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-host-accounts-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  let listing = { supported: true, accounts: structuredClone(initial) };
+  let clock = 100_000;
+  const calls = [];
+  const failures = {};
+  const api = {
+    async list() { calls.push(['list']); if (failures.list) throw Error(failures.list); return structuredClone(listing); },
+    async switchTo(email) {
+      calls.push(['switchTo', email]); if (failures.switchTo) throw Error(failures.switchTo);
+      listing.accounts.forEach(a => { a.current = a.email === email; });
+      return structuredClone(listing);
+    },
+    async reloadActive(email) { calls.push(['reloadActive', email]); if (failures.reloadActive) throw Error(failures.reloadActive); return structuredClone(listing); },
+    async remove(email) { calls.push(['remove', email]); if (failures.remove) throw Error(failures.remove); listing.accounts = listing.accounts.filter(a => a.email !== email); return structuredClone(listing); }
+  };
+  const store = createHostAccountsStore(directory, { hostAccounts: api, now: () => clock });
+  return { directory, store, api, calls, failures, get listing() { return listing; }, set listing(value) { listing = value; }, advance(ms) { clock += ms; } };
+}
+
+test('host accounts list reconciles stable metadata ids and strict supported host-current quota attribution', async t => {
+  const f = hostAccountsFixture(t);
+  const first = await f.store.listAsync();
+  assert.equal(first.vaultSupported, true);
+  assert.match(first.accounts[0].id, /^acct-/);
+  assert.equal(first.activeId, first.accounts[0].id);
+  const oneId = first.accounts[0].id;
+  f.store.renameAccount(oneId, 'Personal');
+  let result = await f.store.syncActiveAsync({ email: 'ONE@example.com', name: 'One', groups: [{ displayName: 'Pro', buckets: [{ bucketId: 'weekly', remainingFraction: 0.4, resetTimeMs: 123 }] }] });
+  assert.equal(result.canRecordQuota, true);
+  assert.equal(result.confirmedQuotaEmail, 'one@example.com');
+  assert.equal(f.store.canRecordQuota('one@example.com', { multiAccountEnabled: false }), true);
+  assert.equal(f.store.canRecordQuota('two@example.com', { multiAccountEnabled: false }), false);
+  result = await f.store.syncActiveAsync({ email: 'two@example.com', name: 'Wrong', groups: [] });
+  assert.equal(result.canRecordQuota, false);
+  assert.equal(result.credentialMismatch.credentialEmail, 'one@example.com');
+  assert.equal(result.accounts[1].name, '');
+  assert.equal(result.accounts[0].alias, 'Personal');
+  assert.equal(result.accounts[0].groups[0].buckets[0].remainingFraction, 0.4);
+  f.listing = { supported: false, reason: 'Unavailable', accounts: [] };
+  result = await f.store.syncActiveAsync({ email: 'one@example.com' });
+  assert.equal(result.canRecordQuota, false);
+  assert.equal(result.vaultReason, 'Unavailable');
+  assert.equal(result.accounts.length, 2);
+  assert.equal(f.store.canRecordQuota('one@example.com', { multiAccountEnabled: false }), false);
+  f.listing = { supported: true, accounts: [{ email: 'one@example.com', current: true }, { email: 'two@example.com', current: true }] };
+  assert.equal((await f.store.syncActiveAsync({ email: 'one@example.com' })).canRecordQuota, false);
+  const reread = await f.store.listAsync();
+  assert.equal(reread.accounts[0].id, oneId);
+});
+
+test('host accounts manual switches await matching desktop snapshot and preserve recovery across reconcile', async t => {
+  const f = hostAccountsFixture(t);
+  const initial = await f.store.listAsync();
+  const [one, two] = initial.accounts;
+  await f.store.syncActiveAsync({ email: one.email });
+  assert.equal((await f.store.switchAccount(one.id)).unchanged, true);
+  assert.equal(f.calls.filter(c => c[0] === 'switchTo').length, 0);
+  let switched = await f.store.switchAccount(two.id, { auto: false, triggerRelaunch: false });
+  assert.equal(switched.relaunching, true);
+  assert.equal(switched.manualRestartRequired, false);
+  assert.equal(switched.switchPending, true);
+  assert.equal(switched.activeId, one.id);
+  assert.equal(f.store.canRecordQuota(one.email), false);
+  assert.equal((await f.store.listAsync()).activeId, one.id);
+  assert.equal(f.store.previousWorkingAccount().id, one.id);
+  let snapshot = await f.store.syncActiveAsync({ email: one.email });
+  assert.equal(snapshot.pendingSwitchIgnored, true);
+  assert.equal(snapshot.canRecordQuota, false);
+  snapshot = await f.store.syncActiveAsync({ email: two.email });
+  assert.equal(snapshot.manualSwitchConfirmed, true);
+  assert.equal(snapshot.activeId, two.id);
+  assert.equal(snapshot.canRecordQuota, true);
+  assert.equal(snapshot.switchPending, undefined);
+  assert.equal((await f.store.restorePreviousAccount('missing')).ok, false);
+  switched = await f.store.restorePreviousAccount(one.id);
+  assert.equal(switched.switchPending, true);
+  assert.equal(f.calls.at(-1)[0], 'switchTo');
+  await f.store.syncActiveAsync({ email: one.email });
+  assert.equal(f.store.previousWorkingAccount().id, two.id);
+});
+
+test('host accounts pending mismatches settle for twenty seconds and then fail without quota', async t => {
+  const f = hostAccountsFixture(t);
+  const { accounts: [one, two] } = await f.store.listAsync();
+  await f.store.switchAccount(two.id);
+  f.advance(19_999);
+  let result = await f.store.syncActiveAsync({ email: one.email });
+  assert.equal(result.switchPending, true);
+  f.advance(1);
+  result = await f.store.syncActiveAsync({ email: one.email });
+  assert.equal(result.canRecordQuota, false);
+  assert.equal(result.switchMismatch.expectedEmail, two.email);
+  assert.equal(result.switchPending, undefined);
+  assert.equal(f.store.previousWorkingAccount().id, one.id);
+  // Matching UI alone does not confirm if the host still reports the old account.
+  await f.store.switchAccount(two.id);
+  f.listing.accounts.forEach(a => { a.current = a.email === one.email; });
+  result = await f.store.syncActiveAsync({ email: two.email });
+  assert.equal(result.pendingSwitchIgnored, true);
+  f.advance(20_000);
+  assert.equal((await f.store.syncActiveAsync({ email: two.email })).canRecordQuota, false);
+});
+
+test('host accounts rejects disabled/missing accounts and handles host switch failures safely', async t => {
+  const f = hostAccountsFixture(t);
+  const { accounts: [one, two] } = await f.store.listAsync();
+  f.store.setDisabled(two.id, true);
+  await assert.rejects(f.store.switchAccount(two.id), /禁用/);
+  await assert.rejects(f.store.switchAccount('missing'), /不存在/);
+  assert.equal(f.calls.some(c => c[0] === 'switchTo'), false);
+  f.store.setDisabled(two.id, false);
+  f.failures.switchTo = 'Switch rejected';
+  await assert.rejects(f.store.switchAccount(two.id), /Switch rejected/);
+  assert.equal(f.store.list().switchPending, undefined);
+  assert.equal(f.store.canRecordQuota(one.email), false);
+  assert.equal(f.store.previousWorkingAccount().id, one.id);
+  f.listing.supported = false;
+  await assert.rejects(f.store.switchAccount(two.id), /unavailable/i);
+  delete f.failures.switchTo;
+  f.listing.supported = true;
+  // Without a verified quota snapshot the current slot is not an unchanged success.
+  await f.store.switchAccount(one.id);
+  assert.equal(f.calls.at(-1)[0], 'switchTo');
+});
+
+test('host accounts prepareAdd only lists and cancel/no-change never reloads the host', async t => {
+  const f = hostAccountsFixture(t);
+  const { accounts: [one] } = await f.store.listAsync();
+  f.calls.length = 0;
+  const prepared = await f.store.prepareAdd({ pendingAlias: 'New account' });
+  assert.deepEqual(f.calls, [['list']]);
+  assert.equal(prepared.backedUpId, one.id);
+  assert.equal(prepared.relaunching, false);
+  assert.equal(f.store.previousWorkingAccount().id, one.id);
+  const cancelled = await f.store.completeAdd({ email: one.email, prevEmail: one.email });
+  assert.equal(cancelled.ok, true);
+  assert.equal(cancelled.relaunching, false);
+  assert.equal(cancelled.manualRestartRequired, false);
+  assert.equal(f.calls.some(c => c[0] === 'reloadActive'), false);
+  assert.equal(JSON.parse(readFileSync(join(f.directory, 'accounts.json'), 'utf8')).pendingAlias, '');
+});
+
+test('host accounts completeAdd reloads OAuth current and preserves original aliases/recovery despite an intermediate list', async t => {
+  const f = hostAccountsFixture(t);
+  const { accounts: [one] } = await f.store.listAsync();
+  f.store.renameAccount(one.id, 'Original');
+  await f.store.prepareAdd({ pendingAlias: 'Work' });
+  f.listing.accounts.forEach(a => { a.current = false; });
+  f.listing.accounts.push({ email: 'new@example.com', current: true, token: 'host-secret' });
+  await f.store.listAsync(); // Reconciliation has already moved activeId.
+  const result = await f.store.completeAdd({ email: 'new@example.com' });
+  assert.equal(result.ok, true);
+  assert.equal(result.account.alias, 'Work');
+  assert.equal(result.activeId, one.id);
+  assert.equal(result.switchPending, true);
+  assert.equal(f.store.previousWorkingAccount().id, one.id);
+  assert.deepEqual(f.calls.at(-1), ['reloadActive', 'new@example.com']);
+  assert.equal(result.accounts.find(a => a.id === one.id).alias, 'Original');
+  assert.equal((await f.store.syncActiveAsync({ email: 'new@example.com' })).manualSwitchConfirmed, true);
+  assert.equal(readFileSync(join(f.directory, 'accounts.json'), 'utf8').includes('host-secret'), false);
+});
+
+test('host accounts completeAdd reload failures rollback pending and mismatched claims do not reload', async t => {
+  const f = hostAccountsFixture(t);
+  const { accounts: [one, two] } = await f.store.listAsync();
+  await f.store.prepareAdd({ pendingAlias: 'New' });
+  f.listing.accounts.forEach(a => { a.current = a.email === two.email; });
+  await assert.rejects(f.store.completeAdd({ email: 'wrong@example.com', prevEmail: one.email }), /does not match/);
+  assert.equal(f.calls.some(c => c[0] === 'reloadActive'), false);
+  // Prepare from the original identity again.
+  f.listing.accounts.forEach(a => { a.current = a.email === one.email; });
+  await f.store.prepareAdd({ pendingAlias: 'New' });
+  f.listing.accounts.forEach(a => { a.current = a.email === two.email; });
+  f.failures.reloadActive = 'Reload failed';
+  await assert.rejects(f.store.completeAdd({ email: two.email, prevEmail: one.email }), /Reload failed/);
+  assert.equal(f.store.list().switchPending, undefined);
+  assert.equal(f.store.canRecordQuota(two.email), false);
+  assert.equal(f.store.previousWorkingAccount().id, one.id);
+  assert.equal(f.store.list().accounts.find(a => a.id === two.id).alias, '');
+  delete f.failures.reloadActive;
+  f.api.reloadActive = async () => ({ supported: false, reason: 'Reload unavailable', accounts: [] });
+  await assert.rejects(f.store.completeAdd({ email: two.email, prevEmail: one.email }), /Reload unavailable/);
+  assert.equal(f.store.list().switchPending, undefined);
+});
+
+test('host accounts metadata is sanitized on read/write and reorder/rename/disable remain local', async t => {
+  const f = hostAccountsFixture(t);
+  writeFileSync(join(f.directory, 'accounts.json'), JSON.stringify({
+    version: 2, activeId: 'legacy', token: 'root-secret', recoverySlot: { id: 'legacy', hash: 'credential-secret' },
+    accounts: [{ id: 'legacy', email: 'one@example.com', alias: 'Personal', accessToken: 'token-secret', credHash: 'hash-secret', refreshHash: 'refresh-secret', hasCredential: true,
+      avatarUrl: 'javascript:alert(1)', tier: { id: 'pro', name: 'Pro', token: 'tier-secret' },
+      groups: [{ displayName: 'G', token: 'group-secret', buckets: [{ bucketId: 'weekly', remainingFraction: 2, resetTimeMs: 10, token: 'bucket-secret' }] }],
+      availableModels: ['model', 'model'], syncedAtMs: 1 }, { id: 'preview-x', email: 'preview@example.com' }]
+  }));
+  const result = await f.store.listAsync();
+  const [one, two] = result.accounts;
+  assert.equal(one.id, 'legacy');
+  assert.equal(one.avatarUrl, '');
+  assert.equal(one.groups[0].buckets[0].remainingFraction, 1);
+  assert.deepEqual(one.availableModels, ['model']);
+  assert.equal(f.store.count(), 2);
+  const callCount = f.calls.length;
+  f.store.renameAccount(two.id, '  Alias  ');
+  f.store.setDisabled(two.id, true);
+  assert.equal(f.store.reorderAccounts([two.id, two.id, 'unknown']).accounts[0].id, two.id);
+  assert.equal(f.calls.length, callCount);
+  assert.throws(() => f.store.renameAccount('missing', 'x'), /不存在/);
+  assert.throws(() => f.store.reorderAccounts('bad'), /无效/);
+  const saved = readFileSync(join(f.directory, 'accounts.json'), 'utf8');
+  assert.equal(/secret|credHash|refreshHash|accessToken|"token"/.test(saved), false);
+  assert.equal(JSON.parse(saved).recoverySlot.id, one.id);
+  assert.equal(JSON.parse(saved).accounts[0].alias, 'Alias');
+});
+
+test('host accounts removal delegates only noncurrent accounts and preserves state on rejection', async t => {
+  const f = hostAccountsFixture(t);
+  const { accounts: [one, two] } = await f.store.listAsync();
+  await assert.rejects(f.store.removeAccount(one.id), /切换/);
+  assert.equal(f.calls.some(c => c[0] === 'remove'), false);
+  f.failures.remove = 'Remove failed';
+  await assert.rejects(f.store.removeAccount(two.id), /Remove failed/);
+  assert.equal(f.store.count(), 2);
+  delete f.failures.remove;
+  const result = await f.store.removeAccount(two.id);
+  assert.equal(result.ok, true);
+  assert.equal(result.accounts.length, 1);
+  assert.deepEqual(f.calls.at(-1), ['remove', two.email]);
+  await assert.rejects(f.store.removeAccount('missing'), /不存在/);
+});
+
+test('host accounts refresh reports host metadata and resets only stale inactive local quota buckets', async t => {
+  const f = hostAccountsFixture(t, [{ email: 'one@example.com', current: true }, { email: 'two@example.com', needsRefresh: true, refreshError: 'Login required' }]);
+  const { accounts: [one, two] } = await f.store.listAsync();
+  let result = await f.store.refreshCredentialsAsync();
+  assert.equal(result.checked, 2);
+  assert.equal(result.valid, 1);
+  assert.equal(result.invalid, 1);
+  assert.equal((await f.store.refreshCredentials({ accountId: two.id })).account.needsRefresh, true);
+  await assert.rejects(f.store.refreshCredentialsAsync({ accountId: 'missing' }), /不存在/);
+  const file = join(f.directory, 'accounts.json');
+  const raw = JSON.parse(readFileSync(file, 'utf8'));
+  for (const account of raw.accounts) {
+    account.syncedAtMs = 50;
+    account.groups = [{ displayName: 'G', buckets: [
+      { bucketId: 'expired', remainingFraction: 0.2, resetTimeMs: 99_999 },
+      { bucketId: 'future', remainingFraction: 0.3, resetTimeMs: 200_000 },
+      { bucketId: 'already-synced', remainingFraction: 0.4, resetTimeMs: 40 }
+    ] }];
+  }
+  writeFileSync(file, JSON.stringify(raw));
+  result = f.store.refreshLocalQuotas();
+  assert.equal(result.updatedBuckets, 1);
+  assert.equal(result.accounts.find(a => a.id === one.id).groups[0].buckets[0].remainingFraction, 0.2);
+  assert.deepEqual(result.accounts.find(a => a.id === two.id).groups[0].buckets.map(b => b.remainingFraction), [1, 0.3, 0.4]);
+  assert.throws(() => f.store.refreshLocalQuotas({ accountId: 'missing' }), /不存在/);
+  f.failures.list = 'Host list failed';
+  await assert.rejects(f.store.listAsync(), /Host list failed/);
+  assert.equal(f.store.canRecordQuota(one.email), false);
+});
+
+
+test('host accounts preserves absent historical metadata and counts missing credentials invalid', async t => {
+  const f = hostAccountsFixture(t);
+  const { accounts: [one, two] } = await f.store.listAsync();
+  f.store.renameAccount(two.id, 'Historical');
+  await f.store.switchAccount(two.id);
+  await f.store.syncActiveAsync({ email: two.email, groups: [{ displayName: 'History', buckets: [{ bucketId: 'weekly', remainingFraction: 0.25 }] }] });
+  f.listing.accounts = [{ email: one.email, current: true }];
+  const result = await f.store.listAsync();
+  assert.equal(result.accounts.length, 2);
+  const missing = result.accounts.find(a => a.id === two.id);
+  assert.equal(missing.alias, 'Historical');
+  assert.equal(missing.groups[0].buckets[0].remainingFraction, 0.25);
+  assert.equal(missing.hasCredential, false);
+  const refresh = await f.store.refreshCredentialsAsync();
+  assert.equal(refresh.checked, 2);
+  assert.equal(refresh.invalid, 1);
+  await assert.rejects(f.store.switchAccount(two.id), /unavailable/);
+  f.listing.accounts.push({ email: two.email, current: false });
+  assert.equal((await f.store.listAsync()).accounts.find(a => a.id === two.id).hasCredential, true);
+});
+
+test('host accounts add accepts optional reload and honors no-relaunch while retaining pending verification', async t => {
+  const f = hostAccountsFixture(t);
+  const { accounts: [one, two] } = await f.store.listAsync();
+  await f.store.prepareAdd({ pendingAlias: 'No restart' });
+  f.listing.accounts.forEach(a => { a.current = a.email === two.email; });
+  let result = await f.store.completeAdd({ email: two.email, prevEmail: one.email, triggerRelaunch: false });
+  assert.equal(result.ok, true);
+  assert.equal(result.relaunching, false);
+  assert.equal(result.manualRestartRequired, false);
+  assert.equal(result.switchPending, true);
+  assert.equal(f.calls.some(c => c[0] === 'reloadActive'), false);
+  await f.store.syncActiveAsync({ email: two.email });
+  await f.store.prepareAdd();
+  f.listing.accounts.forEach(a => { a.current = a.email === one.email; });
+  delete f.api.reloadActive;
+  result = await f.store.completeAdd({ email: one.email, prevEmail: two.email });
+  assert.equal(result.ok, true);
+  assert.equal(result.relaunching, false);
+  assert.equal(result.manualRestartRequired, false);
+  assert.equal(result.switchPending, true);
+});
+
+test('host accounts add throws when UI claims a new login but host is still previous', async t => {
+  const f = hostAccountsFixture(t);
+  const { accounts: [one, two] } = await f.store.listAsync();
+  await f.store.prepareAdd();
+  await assert.rejects(f.store.completeAdd({ email: two.email, prevEmail: one.email }), /does not match/);
+  assert.equal(f.calls.some(c => c[0] === 'reloadActive'), false);
+  assert.equal(f.store.list().switchPending, undefined);
+});
+
+test('host accounts recovery bypasses unchanged shortcut and mutations accept omitted-list results', async t => {
+  const f = hostAccountsFixture(t);
+  const { accounts: [one, two] } = await f.store.listAsync();
+  await f.store.prepareAdd(); // Establish a recovery slot for the current account.
+  await f.store.syncActiveAsync({ email: one.email });
+  f.api.switchTo = async email => { f.calls.push(['switchTo', email]); return { ok: true }; };
+  let result = await f.store.restorePreviousAccount(one.id);
+  assert.equal(f.calls.at(-1)[0], 'switchTo');
+  assert.equal(result.switchPending, true);
+  assert.equal(result.vaultSupported, true);
+  assert.equal(result.accounts.length, 2);
+  await f.store.syncActiveAsync({ email: one.email });
+  await f.store.prepareAdd({ pendingAlias: 'Reload fallback' });
+  f.listing.accounts.forEach(a => { a.current = a.email === two.email; });
+  f.api.reloadActive = async email => { f.calls.push(['reloadActive', email]); return { ok: true }; };
+  result = await f.store.completeAdd({ email: two.email, prevEmail: one.email });
+  assert.equal(result.ok, true);
+  assert.equal(result.vaultSupported, true);
+  assert.equal(result.accounts.length, 2);
+  assert.equal(result.account.alias, 'Reload fallback');
+  await f.store.syncActiveAsync({ email: two.email });
+  f.api.remove = async email => { f.calls.push(['remove', email]); f.listing.accounts = f.listing.accounts.filter(a => a.email !== email); return { ok: true }; };
+  result = await f.store.removeAccount(one.id);
+  assert.equal(result.ok, true);
+  assert.equal(result.vaultSupported, true);
+  assert.equal(result.accounts.length, 1);
+});
+
+
+import { hostCapabilities } from '../api/desktop-host.mjs';
+import { nativeSource } from '../lib/native-host.mjs';
+
+test('startDesktopHost advertises account capability and unlocks upstream account settings with an adapter', async t => {
+  const f = hostAccountsFixture(t);
+  const envKeys = ['ANTIGRAVITY_APP_DATA_DIR', 'ANTIGRAVITY_USER_DATA_DIR', 'ANTIGRAVITY_CDP_PORT_FILE', 'AGY_POWERTOOLS_DATA_DIR'];
+  const saved = Object.fromEntries(envKeys.map(key => [key, process.env[key]]));
+  envKeys.forEach(key => { delete process.env[key]; });
+  const profileDir = join(f.directory, 'profile');
+  const sessionDataDir = join(profileDir, 'Session Data');
+  const appDataDir = join(profileDir, 'gemini', 'agy-lab');
+  const dataDir = join(profileDir, 'powertools');
+  mkdirSync(sessionDataDir, { recursive: true });
+  mkdirSync(appDataDir, { recursive: true });
+  let runtime;
+  t.after(async () => {
+    try { await runtime?.close(); }
+    finally { for (const key of envKeys) { if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key]; } }
+  });
+  assert.deepEqual(hostCapabilities, { accounts: true, conversationService: true });
+  assert.equal(Object.isFrozen(hostCapabilities), true);
+  runtime = await startDesktopHost({ apiVersion: 1, profileDir, sessionDataDir, appDataDir, dataDir, accounts: f.api, restart() {}, env: { ...process.env } });
+  await runtime.ready;
+  const enabled = runtime.settings.set({ multiAccount: true, accountSwitcher: true, autoSwitchAccount: true });
+  assert.equal(enabled.multiAccount, true);
+  assert.equal(enabled.accountSwitcher, true);
+  assert.equal(enabled.autoSwitchAccount, true);
+  const restored = runtime.settings.set({ syncEnabled: true, externalSubagents: true });
+  assert.equal(restored.syncEnabled, true);
+  assert.equal(restored.externalSubagents, true);
+  for (const key of ['autoCheckUpdates', 'autoInstallUpdates', 'macAutoRelaunch']) {
+    assert.throws(() => runtime.settings.set({ [key]: true }), new RegExp(`${key} is managed by the host`));
+  }
+  assert.throws(() => runtime.settings.set({ updateChannel: 'beta' }), /updateChannel is managed by the host/);
+  const persisted = JSON.parse(readFileSync(join(dataDir, 'settings.json'), 'utf8'));
+  assert.equal(persisted.multiAccount, true);
+  assert.equal(persisted.accountSwitcher, true);
+  assert.equal(persisted.autoSwitchAccount, true);
+  assert.equal(persisted.syncEnabled, true);
+  assert.equal(persisted.externalSubagents, true);
+});
+
+test('startDesktopHost rejects invalid account adapters before creating profile or maintenance directories', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-invalid-host-accounts-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const profileDir = join(root, 'not-created-profile');
+  const dataDir = join(root, 'not-created-data');
+  const base = { apiVersion: 1, profileDir, dataDir, sessionDataDir: join(profileDir, 'Session Data'), appDataDir: join(profileDir, 'gemini', 'agy-lab'), restart() {}, env: {} };
+  for (const accounts of [null, {}, { list() {} }, { list() {}, switchTo() {} }, { list() {}, switchTo() {}, remove() {}, reloadActive: true }]) {
+    await assert.rejects(startDesktopHost({ ...base, accounts }), /Invalid desktop host accounts adapter/);
+    assert.equal(existsSync(profileDir), false);
+    assert.equal(existsSync(dataDir), false);
+  }
+});
+
+test('nativeSource emits supplied host managed settings and standalone source defaults to no restrictions', t => {
+  const f = hostAccountsFixture(t);
+  const settingsObj = createSettingsStore(f.directory).get();
+  const managed = ['autoSwitchAccount', 'syncEnabled', 'externalSubagents', 'autoCheckUpdates', 'updateChannel'];
+  const source = nativeSource('https://127.0.0.1:5099', [], { dataDir: f.directory, settingsObj, hostManagedSettings: managed });
+  const match = source.match(/globalThis\.__agyHostManagedSettings=(\[[^\n]*?\]);/);
+  assert.ok(match);
+  assert.deepEqual(JSON.parse(match[1]), managed);
+  const standalone = nativeSource('https://127.0.0.1:5099', [], { dataDir: f.directory, settingsObj });
+  assert.ok(standalone.includes('globalThis.__agyHostManagedSettings=[];'));
+});
+
+test('native panels hide host-managed settings sections and automatic toolbar controls without removing manual accounts', () => {
+  const source = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
+  assert.ok(source.includes('const isHostManaged=key=>Array.isArray(globalThis.__agyHostManagedSettings)'));
+  assert.ok(source.includes("if(sec.id==='system-sync'&&isHostManaged('syncEnabled'))continue;"));
+  assert.ok(source.includes('const availableItems=sec.items.filter(it=>!isHostManaged(it.id)'));
+  assert.ok(source.includes('trimmedQuery?availableItems.filter(it=>matchesSearch(it.search)):availableItems'));
+  assert.ok(source.includes("!isHostManaged('autoSwitchAccount')&&h('div',{className:'pt-acct-autoswitch'"));
+  assert.ok(source.includes("id:'accountSwitcher'"));
+  assert.ok(source.includes("id:'multiAccount'"));
+});
+
+
+test('host accounts automatic switches persist cooldown and confirm without manual-switch flags', async t => {
+  const f = hostAccountsFixture(t);
+  f.advance(20_000);
+  const { accounts: [one, two] } = await f.store.listAsync();
+  const switched = await f.store.switchAccount(two.id, { auto: true });
+  assert.equal(switched.relaunching, true);
+  assert.equal(switched.lastAutoSwitchAtMs, 120_000);
+  assert.equal(JSON.parse(readFileSync(join(f.directory, 'accounts.json'), 'utf8')).pendingSwitch.manual, false);
+  assert.equal(f.store.canRecordQuota(two.email), false);
+  const confirmed = await f.store.syncActiveAsync({ email: two.email });
+  assert.equal(confirmed.canRecordQuota, true);
+  assert.equal(confirmed.manualSwitchConfirmed, undefined);
+  assert.equal(f.store.pickAutoSwitch().cooldownRemainingMs, 120_000);
+  const restarted = createHostAccountsStore(f.directory, { hostAccounts: f.api, now: () => 120_001 });
+  assert.equal(restarted.list().lastAutoSwitchAtMs, 120_000);
+  assert.equal(restarted.pickAutoSwitch().cooldownRemainingMs, 119_999);
+  const calls = f.calls.filter(c => c[0] === 'switchTo').length;
+  await assert.rejects(restarted.switchAccount(one.id, { auto: true }), /冷却/);
+  assert.equal(f.calls.filter(c => c[0] === 'switchTo').length, calls);
+  // Manual switches are not constrained by, and do not alter, auto cooldown.
+  await f.store.switchAccount(one.id, { auto: false });
+  await f.store.syncActiveAsync({ email: one.email });
+  assert.equal(f.store.list().lastAutoSwitchAtMs, 120_000);
+  f.advance(119_999);
+  await assert.rejects(f.store.switchAccount(two.id, { auto: true }), /冷却/);
+  f.advance(1);
+  assert.equal((await f.store.switchAccount(two.id, { auto: true })).lastAutoSwitchAtMs, 240_000);
+});
+
+test('host accounts failed automatic switches do not consume cooldown or weaken strict quota checks', async t => {
+  const f = hostAccountsFixture(t);
+  const { accounts: [one, two] } = await f.store.listAsync();
+  f.failures.switchTo = 'Auto switch failed';
+  await assert.rejects(f.store.switchAccount(two.id, { auto: true }), /Auto switch failed/);
+  assert.equal(f.store.list().lastAutoSwitchAtMs, 0);
+  assert.equal(f.store.list().switchPending, undefined);
+  assert.equal(f.store.canRecordQuota(two.email), false);
+  delete f.failures.switchTo;
+  const result = await f.store.switchAccount(two.id, { auto: true });
+  assert.equal(result.lastAutoSwitchAtMs, 100_000);
+  assert.equal((await f.store.syncActiveAsync({ email: one.email })).canRecordQuota, false);
+  assert.equal((await f.store.syncActiveAsync({ email: two.email })).canRecordQuota, true);
+});
+
+test('host accounts auto candidates use upstream quota group ranking and exclude disabled or missing credentials', async t => {
+  const f = hostAccountsFixture(t, [
+    { email: 'current@example.com', current: true },
+    { email: 'gemini@example.com' },
+    { email: 'claude@example.com' },
+    { email: 'disabled@example.com' },
+    { email: 'missing@example.com' },
+    { email: 'depleted@example.com' }
+  ]);
+  f.advance(20_000);
+  await f.store.listAsync();
+  const file = join(f.directory, 'accounts.json');
+  const raw = JSON.parse(readFileSync(file, 'utf8'));
+  for (const account of raw.accounts) {
+    const gemini = account.email.startsWith('gemini') ? 0.9 : account.email.startsWith('claude') ? 0.2 : account.email.startsWith('depleted') ? 0.05 : 1;
+    const claude = account.email.startsWith('claude') ? 0.9 : account.email.startsWith('gemini') ? 0.2 : account.email.startsWith('depleted') ? 0.05 : 1;
+    account.groups = [
+      { displayName: 'Gemini', buckets: [{ bucketId: 'gemini-5h', remainingFraction: gemini }] },
+      { displayName: 'Claude', buckets: [{ bucketId: 'claude-5h', remainingFraction: claude }] }
+    ];
+    if (account.email.startsWith('disabled')) account.disabled = true;
+    account.secretToken = 'never-public';
+  }
+  writeFileSync(file, JSON.stringify(raw));
+  f.listing.accounts = f.listing.accounts.filter(a => a.email !== 'missing@example.com');
+  await f.store.listAsync();
+  const gemini = f.store.pickAutoSwitch('', { autoSwitchQuotaGroup: 'gemini' });
+  assert.equal(gemini.candidate.email, 'gemini@example.com');
+  assert.deepEqual(gemini.candidates.map(a => a.email), ['gemini@example.com', 'claude@example.com']);
+  assert.equal(gemini.cooldownRemainingMs, 0);
+  assert.equal(f.store.pickAutoSwitch('', { autoSwitchQuotaGroup: 'claude' }).candidate.email, 'claude@example.com');
+  assert.equal(f.store.pickAutoSwitch('gemini', { activeModel: 'Claude Sonnet', autoSwitchQuotaGroup: 'active' }).candidate.email, 'claude@example.com');
+  assert.equal(JSON.stringify(gemini).includes('secretToken'), false);
+  gemini.candidate.alias = 'Mutated copy';
+  assert.notEqual(f.store.list().accounts.find(a => a.email === 'gemini@example.com').alias, 'Mutated copy');
 });

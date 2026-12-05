@@ -5,23 +5,28 @@ import { fileURLToPath } from 'node:url';
 import { NATIVE_PROVIDER_API_VERSION } from './native-providers.mjs';
 import hostUpdate from './host-update.cjs';
 import { createHostWindowsLauncher } from './internal/host-launcher.mjs';
+import { createHostAccountsStore } from './internal/host-accounts.mjs';
+
+export const hostCapabilities = Object.freeze({ accounts: true, conversationService: true });
 import { setHostNetworkSettings } from './network.mjs';
 import { resolveConversationServiceConfig } from '../lib/conversation-title-translator.mjs';
 import { createNativeDeclarationCache } from '../lib/native-cache.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let activeProfile;
-const restricted = { multiAccount: false, autoSwitchAccount: false, accountSwitcher: false, macAutoRelaunch: false, autoCheckUpdates: false, autoInstallUpdates: false, updateChannel: 'stable', externalSubagents: false, syncEnabled: false, includeCliUsage: false };
+const baseRestricted = { macAutoRelaunch: false, autoCheckUpdates: false, autoInstallUpdates: false, updateChannel: 'stable' };
+const accountRestricted = { multiAccount: false, accountSwitcher: false, autoSwitchAccount: false };
 function absolute(value, label) { if (typeof value !== 'string' || !path.isAbsolute(value)) throw Error(`${label} must be an absolute path`); return path.resolve(value); }
 function accountAdapter() {
   const state = () => ({ accounts: [], activeId: '', supported: false });
   const api = { list: state, listAsync: async () => state(), count: () => 0, canRecordQuota: email => Boolean(email), syncActive: state, syncActiveAsync: async () => state(), previousWorkingAccount: () => null, recordQuotaSnapshot() {} };
   return new Proxy(api, { get(target, key) { if (key === 'then') return undefined; return target[key] || (() => { throw Error('This host manages account credentials; Powertools account operations are unavailable.'); }); } });
 }
-export async function startDesktopHost({ apiVersion, profileDir, sessionDataDir, appDataDir, dataDir, restart, onStatus = () => {}, env = process.env, ...unexpected }) {
+export async function startDesktopHost({ apiVersion, profileDir, sessionDataDir, appDataDir, dataDir, restart, onStatus = () => {}, env = process.env, accounts, ...unexpected }) {
   if (apiVersion !== NATIVE_PROVIDER_API_VERSION) throw Error('Unsupported desktop host API');
   if (Object.keys(unexpected).length) throw Error('Unknown desktop host options');
   if (typeof restart !== 'function') throw Error('Host must provide its own restart callback');
+  if (accounts !== undefined && (!accounts || typeof accounts !== 'object' || typeof accounts.list !== 'function' || typeof accounts.switchTo !== 'function' || typeof accounts.remove !== 'function' || (accounts.reloadActive !== undefined && typeof accounts.reloadActive !== 'function'))) throw Error('Invalid desktop host accounts adapter');
   const profile = absolute(profileDir, 'profileDir');
   if (activeProfile) throw Error('A desktop host integration is already active in this process');
   const session = absolute(sessionDataDir, 'sessionDataDir');
@@ -50,7 +55,9 @@ export async function startDesktopHost({ apiVersion, profileDir, sessionDataDir,
     import('../lib/native-host.mjs'), import('../lib/settings.mjs'), import('../lib/session-parser.mjs'),
   ]);
   const raw = createSettingsStore(data);
-  const managed = Object.fromEntries(Object.entries(restricted).filter(([key]) => Object.hasOwn(DEFAULT_SETTINGS, key)));
+  const effectiveRestricted = accounts ? baseRestricted : { ...baseRestricted, ...accountRestricted };
+  const managed = Object.fromEntries(Object.entries(effectiveRestricted).filter(([key]) => Object.hasOwn(DEFAULT_SETTINGS, key)));
+  const accountsStore = accounts ? createHostAccountsStore(data, { hostAccounts: accounts }) : accountAdapter();
   const constrain = value => ({ ...value, ...managed });
   const settings = {
     get: () => constrain(raw.get()),
@@ -63,7 +70,7 @@ export async function startDesktopHost({ apiVersion, profileDir, sessionDataDir,
   const discover = createNativeDeclarationCache({ directory: path.join(data, 'native-components') });
   const runtime = startNativeIntegration({
     parseSessionData, portFile, dataDir: data, pluginDir: root, home: maintenanceHome, userHome: os.homedir(), env: hostEnv, wsl: false, matchLoopbackHub: true, discover,
-    settings, accountsStore: accountAdapter(), windowsLauncher, macLauncher,
+    settings, accountsStore, hostManagedSettings: Object.keys(managed), windowsLauncher, macLauncher,
     scheduleRelaunch() { restart(); return { scheduled: true, confirmed: true, scope: 'host' }; },
     verifyRelaunch: async value => value,
     installUpdate: ({ expectedVersion } = {}) => hostUpdate.stageHostUpdate({ pluginDir: root, dataDir: data, expectedVersion, restart, home: maintenanceHome, env }),
