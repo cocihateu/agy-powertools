@@ -962,8 +962,11 @@ test('Settings search matches updateChannel keywords without rendering empty sea
 });
 
 
-test('upstream button only checks metadata; fork install remains a separate explicit action',async()=>{
+test('upstream button only checks metadata; fork install remains a separate explicit action and hides channel/auto-check toggles',async()=>{
   const ui=surface({status:'available',version:'99.0.0-native.1',canInstall:true,releaseUrl:'https://github.com/cocihateu/agy-powertools/releases/tag/v99.0.0-native.1'},{name:'Powertools fork',manualUpdatesOnly:true});
+  assert.equal(ui.find(ui.render(),'agy-setting-row-updateChannel'),null);
+  assert.equal(ui.find(ui.render(),'agy-setting-row-autoCheckUpdates'),null);
+  assert.equal(ui.find(ui.render(),'agy-setting-row-autoInstallUpdates'),null);
   ui.find(ui.render(),'agy-check-upstream').props.onClick();await tick();
   assert.deepEqual(ui.calls.map(c=>c.method),['update.checkUpstream']);
   assert.equal(ui.find(ui.render(),'agy-install-update'),null);

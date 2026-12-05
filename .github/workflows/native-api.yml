@@ -1,8 +1,6 @@
 name: Native API compatibility and package
 
 on:
-  push:
-    branches: [main, feat/native-companion-api]
   pull_request:
   workflow_dispatch:
 

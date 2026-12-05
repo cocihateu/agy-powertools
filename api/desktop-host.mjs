@@ -9,7 +9,7 @@ import { setHostNetworkSettings } from './network.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let activeProfile;
-const restricted = { multiAccount: false, autoSwitchAccount: false, accountSwitcher: false, macAutoRelaunch: false, autoInstallUpdates: false, externalSubagents: false, syncEnabled: false, includeCliUsage: false };
+const restricted = { multiAccount: false, autoSwitchAccount: false, accountSwitcher: false, macAutoRelaunch: false, autoCheckUpdates: false, autoInstallUpdates: false, updateChannel: 'stable', externalSubagents: false, syncEnabled: false, includeCliUsage: false };
 function absolute(value, label) { if (typeof value !== 'string' || !path.isAbsolute(value)) throw Error(`${label} must be an absolute path`); return path.resolve(value); }
 function accountAdapter() {
   const state = () => ({ accounts: [], activeId: '', supported: false });
