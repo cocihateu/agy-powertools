@@ -5,7 +5,6 @@ on:
 
 permissions:
   contents: write
-  pull-requests: write
 
 concurrency:
   group: powertools-upstream-sync
@@ -32,11 +31,16 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git remote add upstream https://github.com/WhiteBr1ck/agy-powertools.git
           git fetch upstream main
-          if ! git merge --no-edit upstream/main; then
-            echo '### Upstream merge conflict — no branch was overwritten' >> "$GITHUB_STEP_SUMMARY"
-            git diff --name-only --diff-filter=U >> "$GITHUB_STEP_SUMMARY"
-            git merge --abort
-            exit 1
+          if ! git merge --no-commit --no-ff upstream/main; then
+            if ! node scripts/resolve-upstream-versions.mjs; then
+              echo '### Source conflicts require review — fork commits were preserved' >> "$GITHUB_STEP_SUMMARY"
+              git diff --name-only --diff-filter=U >> "$GITHUB_STEP_SUMMARY"
+              git merge --abort
+              exit 1
+            fi
+          fi
+          if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+            git commit -m 'chore: merge upstream while preserving Native Provider API'
           fi
       - name: Test candidate including API contract
         run: |
@@ -48,12 +52,19 @@ jobs:
           name: upstream-candidate-${{ github.run_id }}
           path: dist/*
           retention-days: 14
-      - uses: peter-evans/create-pull-request@v7
-        with:
-          branch: sync/upstream-main
-          title: 'Sync upstream while preserving Native Provider API v1'
-          body: |
-            Merges WhiteBr1ck/agy-powertools main into the fork. Full tests, Native API contract tests and release packaging must pass before this PR is opened.
-            Review and merge this PR to update the fork. This workflow does not force-push main or automatically deploy a client.
-          commit-message: 'chore: sync upstream with Native API compatibility'
-          delete-branch: true
+      - name: Publish tested candidate and merge link
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$(git rev-list --count origin/main..HEAD)" = 0 ]; then
+            echo '### Already synchronized; no candidate branch needed' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          branch="sync/upstream-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          git push origin "HEAD:refs/heads/$branch"
+          {
+            echo '### Tested upstream candidate is ready'
+            echo 'The fork commits were preserved. Review and merge this candidate to trigger the compatible release build.'
+            echo "[Open comparison and create pull request](https://github.com/$GITHUB_REPOSITORY/compare/main...$branch?expand=1)"
+            echo 'No force-push, automatic main merge, or pull-request creation permission is used.'
+          } >> "$GITHUB_STEP_SUMMARY"
