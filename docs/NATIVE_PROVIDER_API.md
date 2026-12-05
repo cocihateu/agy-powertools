@@ -70,4 +70,4 @@ api.registerSettingsPanel({title: '模型连接', entrypoint: 'ui.html', request
 
 `node --test tests/native-provider-api.test.mjs tests/native-host-update.test.mjs` 检查接口隔离、源区分和更新失败保护；完整 `npm test` 保留上游回归。Lab 仓库另有三包联合测试。
 
-Lab/Antigravity 升级仍可能改变宿主协议和渲染器锚点；稳定插件 API 不能消除这部分适配。多账号操作和原版全局启动器不会在 Lab 托管模式复用。当前宿主安装升级通过重启应用，并非更新运行中的文件；目录被锁时保留现状并报错，不强制结束其他客户端。
+Lab/Antigravity 升级仍可能改变宿主协议和渲染器锚点；稳定插件 API 不能消除这部分适配。多账号操作和原版全局启动器不会在 Lab 托管模式复用，以免改动原版客户端；宿主托管模式允许用户自行开启 `autoAllow`（仅保存在隔离的 `dataDir`），并可按需在 Windows 桌面创建仅启动当前宿主可执行文件的独立快捷方式 `Antigravity Lab (Powertools).lnk`（绝不改动原版 Antigravity 快捷方式）。当前宿主安装升级通过重启应用，并非更新运行中的文件；目录被锁时保留现状并报错，不强制结束其他客户端。
