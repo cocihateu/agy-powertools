@@ -62,3 +62,16 @@ test('disabled proxy with a retained URL uses direct Cloud transport', async t =
   const runtime=prepareHostNetwork({apiVersion:1,dataDir:dir,commandLine,env:{}});
   const agent=runtime.createCloudAgent('https://example.com');try{assert.equal(agent.constructor.name,'Agent');assert.equal(runtime.browserProxy.mode,'direct');}finally{agent.destroy();}
 });
+
+test('unsupported host proxy changes are rejected before settings are persisted',async t=>{
+ const {createSettingsStore}=await import('../lib/settings.mjs');
+ const {setHostNetworkSettings}=await import('../api/network.mjs');
+ const dir=temporary(t),store=createSettingsStore(dir);
+ setHostNetworkSettings(store,{proxyEnabled:true,proxyUrl:'http://127.0.0.1:17878'});
+ const file=path.join(dir,'settings.json'),before=fs.readFileSync(file,'utf8');
+ for(const proxyUrl of ['socks5://127.0.0.1:1080','http://user:example@127.0.0.1:17878']){
+  assert.throws(()=>setHostNetworkSettings(store,{proxyEnabled:true,proxyUrl}));assert.equal(fs.readFileSync(file,'utf8'),before);
+ }
+ const other=path.join(dir,'new');const commandLine={removeSwitch(){},appendSwitch(){},getSwitchValue(){return '';}};
+ assert.throws(()=>prepareHostNetwork({apiVersion:1,dataDir:other,commandLine,env:{},initialSettings:{proxyEnabled:true,proxyUrl:'socks5://127.0.0.1:1080'}}));assert.equal(fs.existsSync(path.join(other,'settings.json')),false);
+});

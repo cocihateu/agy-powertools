@@ -10,19 +10,28 @@ function clearEnvironment(env) {
   const go = String(env.GODEBUG || '').split(',').filter(value => value && !/^http2client=/.test(value));
   if (go.length) env.GODEBUG = go.join(','); else delete env.GODEBUG;
 }
+export function validateHostProxySettings(settings) {
+  const spec = proxySpecFromSettings(settings);
+  if (settings.proxyEnabled && !spec.enabled) throw Error('启用代理前请填写有效的 HTTP/HTTPS 地址。');
+  if (spec.enabled) {
+    const url = new URL(spec.url);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw Error('此宿主支持无密码的 HTTP/HTTPS 代理，请使用本机代理软件的 HTTP/Mixed 端口。');
+  }
+  return spec;
+}
+export function setHostNetworkSettings(store, patch) {
+  validateHostProxySettings({ ...store.get(), ...patch });
+  return store.set(patch);
+}
 export function prepareHostNetwork({ apiVersion, dataDir, commandLine, env = process.env, initialSettings = {} }) {
   if (apiVersion !== 1 || !path.isAbsolute(dataDir)) throw Error('Invalid host network contract');
   const store = createSettingsStore(dataDir);
   const file = path.join(dataDir, 'settings.json');
   if (!fs.existsSync(file) && Object.keys(initialSettings).length) {
     const allowed = ['proxyEnabled', 'proxyUrl', 'proxyBypass', 'proxyForceHttp1', 'language'];
-    store.set(Object.fromEntries(Object.entries(initialSettings).filter(([key]) => allowed.includes(key))));
+    setHostNetworkSettings(store, Object.fromEntries(Object.entries(initialSettings).filter(([key]) => allowed.includes(key))));
   }
-  const spec = proxySpecFromSettings(store.get());
-  if (spec.enabled) {
-    const url = new URL(spec.url);
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw Error('This host supports unauthenticated HTTP/HTTPS proxy endpoints; use your local HTTP/Mixed port');
-  }
+  const spec = validateHostProxySettings(store.get());
   for (const key of Object.keys(env)) if (/^AGY_POWERTOOLS_PROXY_SPEC$/i.test(key)) delete env[key];
   for (const name of ['proxy-server', 'proxy-bypass-list', 'proxy-pac-url', 'no-proxy-server']) commandLine.removeSwitch(name);
   const args = chromiumProxyArgs(spec);
@@ -42,7 +51,7 @@ export function prepareHostNetwork({ apiVersion, dataDir, commandLine, env = pro
     createCloudAgent: upstream => tunnel.createCloudAgent(upstream, spec),
     status() { const { configured, active, mismatch, reason } = inspectProxyRuntime(store.get(), env); return { configured, active, mismatch, reason }; },
     relaunchArguments(argv) {
-      const current = proxySpecFromSettings(store.get());
+      const current = validateHostProxySettings(store.get());
       const result = [];
       for (let i = 0; i < argv.length; i++) {
         const arg = String(argv[i]);

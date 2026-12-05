@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { NATIVE_PROVIDER_API_VERSION } from './native-providers.mjs';
 import hostUpdate from './host-update.cjs';
+import { setHostNetworkSettings } from './network.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let activeProfile;
@@ -44,7 +45,7 @@ export async function startDesktopHost({ apiVersion, profileDir, sessionDataDir,
   const constrain = value => ({ ...value, ...managed });
   const settings = {
     get: () => constrain(raw.get()),
-    set(patch) { for (const [key, value] of Object.entries(patch || {})) if (Object.hasOwn(managed, key) && value !== managed[key]) throw Error(`${key} is managed by the host`); return constrain(raw.set({ ...patch, ...managed })); },
+    set(patch) { for (const [key, value] of Object.entries(patch || {})) if (Object.hasOwn(managed, key) && value !== managed[key]) throw Error(`${key} is managed by the host`); return constrain(setHostNetworkSettings(raw, { ...patch, ...managed })); },
     reset() { raw.reset(); return this.set(managed); },
   };
   const unavailable = () => { throw Error('Use the host or the standalone Powertools installer for this operation; no original client will be modified.'); };

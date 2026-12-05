@@ -52,3 +52,12 @@ test('upstream asset URL, checksum mismatch and staged tampering cannot replace 
 test('package without public API marker is incompatible', () => {
   const bundle = collectPackage(root); bundle.files = bundle.files.filter(file => file.path !== 'api/compatibility.json'); assert.throws(() => updates.compatible(bundle), /Upstream original/);
 });
+
+test('interrupted staging lock is reclaimed only after its owner exits',t=>{
+ const dataDir=folder(t),file=path.join(dataDir,'native-update.lock');
+ const first=updates.acquireUpdateLock(dataDir,{pid:10001,isAlive:()=>true});
+ assert.throws(()=>updates.acquireUpdateLock(dataDir,{pid:10002,isAlive:()=>true}),/Another update/);
+ const second=updates.acquireUpdateLock(dataDir,{pid:10002,isAlive:pid=>pid!==10001});
+ first();assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).pid,10002);
+ second();assert.equal(fs.existsSync(file),false);
+});

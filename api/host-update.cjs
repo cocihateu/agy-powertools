@@ -27,9 +27,28 @@ async function download(url,fetcher,maxBytes){
  }
  throw Error('Too many release redirects');
 }
+function acquireUpdateLock(dataDir,{pid=process.pid,isAlive=owner=>{try{process.kill(owner,0);return true;}catch(error){if(error.code==='ESRCH')return false;throw error;}}}={}){
+ const file=path.join(dataDir,'native-update.lock');fs.mkdirSync(dataDir,{recursive:true,mode:0o700});
+ const nonce=crypto.randomUUID();
+ for(let attempt=0;attempt<2;attempt++){
+  let fd;
+  try{fd=fs.openSync(file,'wx',0o600);}catch(error){
+   if(error.code!=='EEXIST')throw error;
+   const stat=fs.lstatSync(file);if(!stat.isFile()||stat.isSymbolicLink()||stat.size>4096)throw Error('Invalid update lock; manual review required');
+   const saved=fs.readFileSync(file,'utf8');let owner;try{owner=JSON.parse(saved);}catch{throw Error('Incomplete update lock; manual review required');}
+   if(owner.format!==1||!Number.isInteger(owner.pid)||owner.pid<=0||typeof owner.nonce!=='string')throw Error('Invalid update lock');
+   if(isAlive(owner.pid))throw Error('Another update is running');
+   if(fs.readFileSync(file,'utf8')!==saved)throw Error('Update lock changed');
+   fs.unlinkSync(file);continue;
+  }
+  try{fs.writeFileSync(fd,JSON.stringify({format:1,pid,nonce,createdAt:Date.now()}));}finally{fs.closeSync(fd);}
+  return ()=>{try{const owner=JSON.parse(fs.readFileSync(file,'utf8'));if(owner.nonce===nonce)fs.unlinkSync(file);}catch(error){if(error.code!=='ENOENT')throw error;}};
+ }
+ throw Error('Unable to acquire update lock');
+}
 async function stageHostUpdate({pluginDir,dataDir,expectedVersion,restart,fetcher,checkRelease,home=path.join(dataDir || '', 'maintenance-home'),env=process.env}={}){
  const current=ownedDirectory(pluginDir);const pending=pendingFile(dataDir);fs.mkdirSync(dataDir,{recursive:true,mode:0o700});
- const lock=path.join(dataDir,'native-update.lock');const fd=fs.openSync(lock,'wx',0o600);let stage;
+ const releaseLock=acquireUpdateLock(dataDir);let stage;
  try{
   if(fs.existsSync(pending))throw Error('An update is already staged; restart this host');
   const updates=await import('../lib/updates.mjs');const pkg=await import('../lib/package.mjs');const fetchImpl=fetcher||updates.createUpdateFetcher({home,env});
@@ -48,7 +67,7 @@ async function stageHostUpdate({pluginDir,dataDir,expectedVersion,restart,fetche
   stage=undefined;
   if(typeof restart==='function')restart();
   return {ok:true,status:'completed',version:bundle.version,restartRequired:true};
- }finally{fs.closeSync(fd);fs.rmSync(lock,{force:true});if(stage)fs.rmSync(stage,{recursive:true,force:true});}
+ }finally{releaseLock();if(stage)fs.rmSync(stage,{recursive:true,force:true});}
 }
 function applyPendingHostUpdate({pluginDir,dataDir}={}){
  const file=pendingFile(dataDir);if(!fs.existsSync(file))return {applied:false};
@@ -68,4 +87,4 @@ function applyPendingHostUpdate({pluginDir,dataDir}={}){
  try{fs.renameSync(plan.stage,root);}catch(error){fs.renameSync(plan.backup,root);throw error;}
  fs.unlinkSync(file);return {applied:true,version:plan.version,backup:plan.backup};
 }
-module.exports={stageHostUpdate,applyPendingHostUpdate,compatible};
+module.exports={stageHostUpdate,applyPendingHostUpdate,compatible,acquireUpdateLock};
