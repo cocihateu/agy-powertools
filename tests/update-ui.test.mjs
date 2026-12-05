@@ -16,16 +16,18 @@ function surface(release,project={name:'Agy Powertools'}){
 }
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 
-test('About renders a unified single row with linked project name, version badge, subscription, and check button',()=>{
+test('About separates upstream notice from the compatible-release project row',()=>{
   const project={name:'Agy Powertools',githubUrl:'https://github.com/WhiteBr1ck/agy-powertools',subscriptionUrl:'https://example.com/subscribe'};
   const ui=surface(null,project),tree=ui.render(),card=tree.children[0],rows=card.children;
-  assert.equal(rows.filter(row=>row?.type==='row').length,1);
+  assert.equal(rows.filter(row=>row?.type==='row').length,2);
+  assert.ok(ui.find(tree,'agy-check-upstream'));
+  const projectRow=ui.find(tree,'agy-setting-row-project');
   const anchor=ui.find(tree,'agy-project-link');
   assert.equal(anchor.type,'a');assert.equal(anchor.children[0],project.name);
   assert.equal(anchor.props.href,project.githubUrl);assert.equal(anchor.props.target,'_blank');assert.equal(anchor.props.rel,'noopener noreferrer');
-  assert.equal(ui.find(rows[0],'agy-about-version').children[0],'2.12.0');
-  assert.equal(ui.find(rows[0],'agy-subscription-link').props.href,project.subscriptionUrl);
-  assert.ok(ui.find(rows[0],'agy-check-update'));
+  assert.equal(ui.find(projectRow,'agy-about-version').children[0],'2.12.0');
+  assert.equal(ui.find(projectRow,'agy-subscription-link').props.href,project.subscriptionUrl);
+  assert.ok(ui.find(projectRow,'agy-check-update'));
 });
 
 test('About shows plain project text and hides subscription when links are missing or unsafe',()=>{
@@ -957,4 +959,16 @@ test('Settings search matches updateChannel keywords without rendering empty sea
     assert.equal(find(tree, 'agy-settings-search-empty'), null, `query "${query}" must not show empty search state`);
     assert.ok(find(tree, 'agy-setting-row-updateChannel'), `query "${query}" must show updateChannel row in About`);
   }
+});
+
+
+test('upstream button only checks metadata; fork install remains a separate explicit action',async()=>{
+  const ui=surface({status:'available',version:'99.0.0-native.1',canInstall:true,releaseUrl:'https://github.com/cocihateu/agy-powertools/releases/tag/v99.0.0-native.1'},{name:'Powertools fork',manualUpdatesOnly:true});
+  ui.find(ui.render(),'agy-check-upstream').props.onClick();await tick();
+  assert.deepEqual(ui.calls.map(c=>c.method),['update.checkUpstream']);
+  assert.equal(ui.find(ui.render(),'agy-install-update'),null);
+  ui.find(ui.render(),'agy-check-update').props.onClick();await tick();
+  const button=ui.find(ui.render(),'agy-install-update');assert.match(ui.collectText(button),/compatible.*restart/);
+  assert.equal(ui.calls.some(c=>c.method==='update.install'),false);
+  button.props.onClick();await tick();assert.equal(ui.calls.filter(c=>c.method==='update.install').length,1);
 });

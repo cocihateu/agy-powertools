@@ -698,7 +698,10 @@ test('SQLite step timings and established capacity fill missing remote generatio
 });
 
 test('intent transcript tail supersedes stale virtualized turns and falls back safely', async t => {
-  const root = mkdtempSync(join(tmpdir(), 'agy-intent-tail-'));
+  // macOS exposes /var through a system symlink. Use the physical test root so
+  // the test exercises transcript handling, while the explicit symlink rejection
+  // cases below still verify the production containment checks unchanged.
+  const root = fs.realpathSync(mkdtempSync(join(tmpdir(), 'agy-intent-tail-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const logs = join(root, 'brain', 'intent', '.system_generated', 'logs');
   mkdirSync(logs, { recursive: true });

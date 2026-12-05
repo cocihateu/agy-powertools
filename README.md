@@ -1,3 +1,4 @@
+> **本 fork 的 Native Provider API v1**：与独立原生模型伴生插件、Lab 桥接宿主配合使用，不在客户端内嵌另一份 Powertools。设置页新增「检测上游更新」（只提醒）与来自本 fork 的兼容版更新。同步上游后由 GitHub Action 测试并发布 `native.N` 兼容版，再手动点击更新重启。详见 [扩展 API 和更新流程](docs/NATIVE_PROVIDER_API.md)。
 <div align="center">
   <img src="assets/logo.svg" width="72" height="72" alt="Agy Powertools Logo" />
   <h1>Agy Powertools</h1>

@@ -25,7 +25,14 @@ const isDirectRun = (() => {
   return norm(fileURLToPath(import.meta.url)) === norm(process.argv[1]);
 })();
 
-if (isDirectRun) {
+if (isDirectRun && process.env.AGY_POWERTOOLS_HOST_MODE === 'lab-api-v1') {
+  // The cooperating host owns the core runtime and its restart lifecycle. Never
+  // run the original shortcut repair or process-name relauncher in that host.
+  const { SidecarApp } = await import('sidecar_sdk');
+  const panel = new SidecarApp();
+  panel.page('/', () => '<!doctype html><html><meta charset="utf-8"><title>Powertools</title><body><h2>Powertools</h2><p>由 Lab Native Provider API 宿主管理。请使用主窗口左侧 Powertools；重启仅作用于当前宿主。</p></body></html>');
+  panel.run();
+} else if (isDirectRun) {
   const paths = installationPaths();
   await updateStatus(paths.home);
   const settings = createSettingsStore(paths.data);

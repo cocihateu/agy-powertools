@@ -1,0 +1,59 @@
+name: Sync upstream without losing Native API
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: powertools-upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'cocihateu/agy-powertools'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Merge upstream into a candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git remote add upstream https://github.com/WhiteBr1ck/agy-powertools.git
+          git fetch upstream main
+          if ! git merge --no-edit upstream/main; then
+            echo '### Upstream merge conflict — no branch was overwritten' >> "$GITHUB_STEP_SUMMARY"
+            git diff --name-only --diff-filter=U >> "$GITHUB_STEP_SUMMARY"
+            git merge --abort
+            exit 1
+          fi
+      - name: Test candidate including API contract
+        run: |
+          npm ci --ignore-scripts
+          npm test
+          node scripts/build-release.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: upstream-candidate-${{ github.run_id }}
+          path: dist/*
+          retention-days: 14
+      - uses: peter-evans/create-pull-request@v7
+        with:
+          branch: sync/upstream-main
+          title: 'Sync upstream while preserving Native Provider API v1'
+          body: |
+            Merges WhiteBr1ck/agy-powertools main into the fork. Full tests, Native API contract tests and release packaging must pass before this PR is opened.
+            Review and merge this PR to update the fork. This workflow does not force-push main or automatically deploy a client.
+          commit-message: 'chore: sync upstream with Native API compatibility'
+          delete-branch: true

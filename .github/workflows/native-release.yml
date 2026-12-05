@@ -1,0 +1,75 @@
+name: Build compatible fork release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-compatible-release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: github.repository == 'cocihateu/agy-powertools'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: agy-powertools
+      - uses: actions/checkout@v4
+        with:
+          repository: cocihateu/agy-lab
+          ref: ${{ vars.LAB_NATIVE_REF || 'feat/native-companion-api' }}
+          path: agy-lab
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Full fork tests
+        working-directory: agy-powertools
+        run: |
+          npm ci --ignore-scripts
+          npm test
+      - name: Cross-package and companion contract
+        working-directory: agy-lab
+        run: |
+          node --test test/native-companion-contract.test.cjs
+          npm --prefix companions/agy-powertools-mods-native-models test
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Stamp compatible build number and package
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(node scripts/stamp-native-release.mjs "$GITHUB_RUN_NUMBER")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          node scripts/build-release.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: powertools-native-${{ steps.package.outputs.version }}
+          path: dist/*
+      - name: Publish compatible fork prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.package.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s\n' 'Compatible Powertools fork build for Native Provider API v1.' 'Install only from the compatible update entry. Upstream detection is notification-only.' > release-notes.txt
+          gh release create "v$RELEASE_VERSION" dist/* --target "$GITHUB_SHA" --prerelease --title "Native API v$RELEASE_VERSION" --notes-file release-notes.txt

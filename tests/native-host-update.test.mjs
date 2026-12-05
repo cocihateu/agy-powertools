@@ -1,0 +1,63 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { collectPackage, encodePackage, writePackage, sha256 } from '../lib/package.mjs';
+import { checkUpstreamUpdates } from '../lib/upstream-notice.mjs';
+import { checkForUpdates, projectInfo } from '../lib/updates.mjs';
+import updates from '../api/host-update.cjs';
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const repository = 'https://github.com/cocihateu/agy-powertools';
+function folder(t) { const value = fs.mkdtempSync(path.join(os.tmpdir(), 'native-updater-')); t.after(() => fs.rmSync(value, { recursive: true, force: true })); return value; }
+function newer() {
+  const bundle = structuredClone(collectPackage(root)); bundle.version = '99.0.0-native.1';
+  for (const name of ['plugin.json', 'package.json', 'sidecars/inspector/sidecar.json']) {
+    const file = bundle.files.find(item => item.path === name), value = JSON.parse(Buffer.from(file.data, 'base64'));
+    if (name.endsWith('sidecar.json')) value.env.AGY_POWERTOOLS_VERSION = bundle.version; else value.version = bundle.version;
+    const data = Buffer.from(JSON.stringify(value)); file.data = data.toString('base64'); file.sha256 = sha256(data);
+  }
+  return bundle;
+}
+function release(bundle) { const bytes = encodePackage(bundle); return { bytes, info: { status: 'available', canInstall: true, version: bundle.version, releaseUrl: repository + '/releases/tag/v' + bundle.version, asset: { name: 'agy-powertools-v' + bundle.version + '.bundle.gz', url: repository + '/releases/download/v' + bundle.version + '/agy-powertools-v' + bundle.version + '.bundle.gz', sha256: sha256(bytes) } } }; }
+test('upstream detection reads metadata only and never returns installable assets', async () => {
+  const calls = [];
+  const result = await checkUpstreamUpdates({ currentVersion: '2.19.16-native.4', fetcher: async url => { calls.push(url); return Response.json({ tag_name: 'v2.19.17', body: 'upstream', assets: [{ url: 'should-not-download' }] }); } });
+  assert.equal(result.status, 'available'); assert.equal(result.canInstall, false); assert.equal(result.asset, undefined); assert.equal(calls.length, 1); assert.match(calls[0], /WhiteBr1ck/);
+});
+test('compatible update list excludes plain upstream releases in the fork', async () => {
+  let fetched;
+  const result = await checkForUpdates({ currentVersion: '2.19.16-native.1', project: projectInfo(), fetcher: async url => { fetched = url; return Response.json([{ tag_name: 'v99.0.0', assets: [] }, { tag_name: 'v2.19.16-native.2', prerelease: true, assets: [{ name: 'agy-powertools-v2.19.16-native.2.bundle.gz', state: 'uploaded', digest: 'sha256:' + 'a'.repeat(64) }] }]); } });
+  assert.match(fetched, /cocihateu\/agy-powertools\/releases\?/); assert.equal(result.version, '2.19.16-native.2'); assert.equal(result.canInstall, true);
+});
+test('manual fork update stages verified files, requests own host restart, promotes on next startup and keeps backup', async t => {
+  const dir = folder(t), target = path.join(dir, 'agy-powertools'), dataDir = path.join(dir, 'data');
+  writePackage(collectPackage(root), target); const before = fs.readFileSync(path.join(target, 'plugin.json'), 'utf8'); const next = release(newer()); let restarts = 0;
+  const result = await updates.stageHostUpdate({ pluginDir: target, dataDir, expectedVersion: next.info.version, checkRelease: async options => { assert.equal(options.project.githubUrl, repository); return next.info; }, fetcher: async () => new Response(next.bytes), restart: () => { restarts++; } });
+  assert.equal(result.restartRequired, true); assert.equal(restarts, 1); assert.equal(fs.readFileSync(path.join(target, 'plugin.json'), 'utf8'), before);
+  const applied = updates.applyPendingHostUpdate({ pluginDir: target, dataDir }); assert.equal(applied.applied, true);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(target, 'plugin.json'))).version, next.info.version); assert.equal(fs.readFileSync(path.join(applied.backup, 'plugin.json'), 'utf8'), before);
+  assert.equal(updates.applyPendingHostUpdate({ pluginDir: target, dataDir }).applied, false);
+});
+test('upstream asset URL, checksum mismatch and staged tampering cannot replace installation', async t => {
+  const dir = folder(t), target = path.join(dir, 'agy-powertools'), dataDir = path.join(dir, 'data'); writePackage(collectPackage(root), target); const before = fs.readFileSync(path.join(target, 'plugin.json'), 'utf8'); const next = release(newer());
+  await assert.rejects(updates.stageHostUpdate({ pluginDir: target, dataDir, checkRelease: async () => ({ ...next.info, releaseUrl: 'https://github.com/WhiteBr1ck/agy-powertools/releases/latest' }), fetcher: async () => { throw Error('must not download'); } }), /Only this fork/);
+  await assert.rejects(updates.stageHostUpdate({ pluginDir: target, dataDir, checkRelease: async () => next.info, fetcher: async () => new Response('bad hash') }), /checksum/);
+  assert.equal(fs.readFileSync(path.join(target, 'plugin.json'), 'utf8'), before);
+  await updates.stageHostUpdate({ pluginDir: target, dataDir, checkRelease: async () => next.info, fetcher: async () => new Response(next.bytes) });
+  const plan = JSON.parse(fs.readFileSync(path.join(dataDir, 'pending-native-update.json'))); fs.appendFileSync(path.join(plan.stage, 'api/native-providers.mjs'), '// changed');
+  assert.throws(() => updates.applyPendingHostUpdate({ pluginDir: target, dataDir }), /mismatch/); assert.equal(fs.readFileSync(path.join(target, 'plugin.json'), 'utf8'), before);
+});
+test('package without public API marker is incompatible', () => {
+  const bundle = collectPackage(root); bundle.files = bundle.files.filter(file => file.path !== 'api/compatibility.json'); assert.throws(() => updates.compatible(bundle), /Upstream original/);
+});
+
+test('interrupted staging lock is reclaimed only after its owner exits',t=>{
+ const dataDir=folder(t),file=path.join(dataDir,'native-update.lock');
+ const first=updates.acquireUpdateLock(dataDir,{pid:10001,isAlive:()=>true});
+ assert.throws(()=>updates.acquireUpdateLock(dataDir,{pid:10002,isAlive:()=>true}),/Another update/);
+ const second=updates.acquireUpdateLock(dataDir,{pid:10002,isAlive:pid=>pid!==10001});
+ first();assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).pid,10002);
+ second();assert.equal(fs.existsSync(file),false);
+});
