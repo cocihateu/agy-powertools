@@ -51,7 +51,11 @@ api.registerSettingsPanel({title: '模型连接', entrypoint: 'ui.html', request
 1. **检测上游更新**：只读 WhiteBr1ck/agy-powertools 的 Release 元数据，提示去自己的 GitHub fork 同步，不下载/安装上游原包。
 2. **检查兼容版更新 / 更新兼容版并重启**：仅检查 cocihateu/agy-powertools 的 `vX.Y.Z-native.N` 兼容发行版。你手动同步/合并上游后，GitHub Action 通过测试再发布该版本；客户端点击后校验 SHA-256 和 API 版本，暂存并重启当前 Lab，下一次启动替换 Powertools 目录，旧目录保留为备份。
 
-没有后台静默安装，没有定时自动同步。`sync-upstream.yml` 仅手动触发，生成候选 PR；冲突时报错，不 force-push main。也可在 GitHub 用 Sync fork，冲突时手动解决并保留本 fork 的接口文件和工作流。
+没有后台静默安装，没有定时自动同步。`sync-upstream.yml` 仅手动触发，生成候选 PR，不 force-push main，也不丢弃 fork 提交。仅当冲突全部属于四个版本声明文件、且相对合并基线的 fork 变化只有构建版本号时，辅助器会采用上游版本并保留上游其他字段；涉及实际代码、依赖或其他 fork 定制时，整个候选合并停止并报告。
+
+源码中的 `package.json`、`package-lock.json`、`plugin.json`、Sidecar 版本跟随上游（当前 2.19.18）。**不要把 `-native.N` 写回源码主分支**：只在发布 Action 的临时 checkout 中生成这个发行号。这样常规上游版本升级不再重复撞上这四个文件。
+
+后续推荐流程：**Actions → Sync upstream without losing Native API → Run workflow → 查看生成的同步 PR → 合并**。也可以在 GitHub 使用 Sync fork 的 Update branch；如果提示 Discard commits，切勿选择，改用上述工作流。成功同步后 fork 显示 ahead 是正常现象，代表扩展 API 等定制提交被保留，不应追求与上游完全一致。
 
 `native-release.yml` 在 main 更新或手动触发后：完整 Linux 测试 → 三包联合测试 → Stamp 独立构建号 → 打包 → 发布兼容 prerelease。普通 CI artifact 不等于可安装发行版。构建失败不会发布。客户端的兼容渠道会读取 fork 的 native prerelease，原生 stable/beta 选项仍影响上游版本检测。
 

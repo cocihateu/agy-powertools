@@ -32,11 +32,16 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git remote add upstream https://github.com/WhiteBr1ck/agy-powertools.git
           git fetch upstream main
-          if ! git merge --no-edit upstream/main; then
-            echo '### Upstream merge conflict — no branch was overwritten' >> "$GITHUB_STEP_SUMMARY"
-            git diff --name-only --diff-filter=U >> "$GITHUB_STEP_SUMMARY"
-            git merge --abort
-            exit 1
+          if ! git merge --no-commit --no-ff upstream/main; then
+            if ! node scripts/resolve-upstream-versions.mjs; then
+              echo '### Source conflicts require review — fork commits were preserved' >> "$GITHUB_STEP_SUMMARY"
+              git diff --name-only --diff-filter=U >> "$GITHUB_STEP_SUMMARY"
+              git merge --abort
+              exit 1
+            fi
+          fi
+          if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+            git commit -m 'chore: merge upstream while preserving Native Provider API'
           fi
       - name: Test candidate including API contract
         run: |
