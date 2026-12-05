@@ -60,6 +60,29 @@ jobs:
           version=$(node scripts/stamp-native-release.mjs "$GITHUB_RUN_NUMBER")
           echo "version=$version" >> "$GITHUB_OUTPUT"
           node scripts/build-release.mjs
+      - name: Verify stamped runtime scripts and built bundle
+        env:
+          RELEASE_VERSION: ${{ steps.package.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'EOF'
+          import fs from 'node:fs';
+          import assert from 'node:assert/strict';
+          import { decodePackage } from './lib/package.mjs';
+
+          const version = process.env.RELEASE_VERSION;
+          const bytes = fs.readFileSync(`dist/agy-powertools-v${version}.bundle.gz`);
+          const bundle = decodePackage(bytes, version);
+          for (const name of ['lib/native-client.js', 'lib/native-ui.js']) {
+            const entry = bundle.files.find(file => file.path === name);
+            assert.ok(entry, `Missing ${name} in built bundle`);
+            const header = Buffer.from(entry.data, 'base64').toString('utf8').split(/\r?\n/, 5).join('\n');
+            const match = header.match(/^[ \t]*const version[ \t]*=[ \t]*'([^']+)';[ \t]*$/m);
+            assert.equal(match?.[1], version, `${name} version mismatch`);
+          }
+          console.log(`Verified stamped release bundle v${version} (${bundle.files.length} files)`);
+          EOF
       - uses: actions/upload-artifact@v4
         with:
           name: powertools-native-${{ steps.package.outputs.version }}

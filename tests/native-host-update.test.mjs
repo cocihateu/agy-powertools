@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,19 +13,57 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repository = 'https://github.com/cocihateu/agy-powertools';
 function folder(t) { const value = fs.mkdtempSync(path.join(os.tmpdir(), 'native-updater-')); t.after(() => fs.rmSync(value, { recursive: true, force: true })); return value; }
 function newer() {
-  const bundle = structuredClone(collectPackage(root)); bundle.version = '99.0.0-native.1';
-  for (const name of ['plugin.json', 'package.json', 'sidecars/inspector/sidecar.json']) {
-    const file = bundle.files.find(item => item.path === name), value = JSON.parse(Buffer.from(file.data, 'base64'));
-    if (name.endsWith('sidecar.json')) value.env.AGY_POWERTOOLS_VERSION = bundle.version; else value.version = bundle.version;
-    const data = Buffer.from(JSON.stringify(value)); file.data = data.toString('base64'); file.sha256 = sha256(data);
+  const bundle = structuredClone(collectPackage(root));
+  const previous = bundle.version;
+  bundle.version = '99.0.0-native.1';
+  for (const name of ['plugin.json', 'package.json', 'sidecars/inspector/sidecar.json', 'lib/native-client.js', 'lib/native-ui.js']) {
+    const file = bundle.files.find(item => item.path === name);
+    let data;
+    if (name.startsWith('lib/')) {
+      const text = Buffer.from(file.data, 'base64').toString('utf8').replaceAll(previous, bundle.version);
+      data = Buffer.from(text);
+    } else {
+      const value = JSON.parse(Buffer.from(file.data, 'base64'));
+      if (name.endsWith('sidecar.json')) value.env.AGY_POWERTOOLS_VERSION = bundle.version; else value.version = bundle.version;
+      data = Buffer.from(JSON.stringify(value));
+    }
+    file.data = data.toString('base64'); file.sha256 = sha256(data);
   }
   return bundle;
 }
 function release(bundle) { const bytes = encodePackage(bundle); return { bytes, info: { status: 'available', canInstall: true, version: bundle.version, releaseUrl: repository + '/releases/tag/v' + bundle.version, asset: { name: 'agy-powertools-v' + bundle.version + '.bundle.gz', url: repository + '/releases/download/v' + bundle.version + '/agy-powertools-v' + bundle.version + '.bundle.gz', sha256: sha256(bytes) } } }; }
-test('upstream detection reads metadata only and never returns installable assets', async () => {
+test('upstream detection reads metadata only and never returns installable assets', async t => {
   const calls = [];
-  const result = await checkUpstreamUpdates({ currentVersion: '2.19.16-native.4', fetcher: async url => { calls.push(url); return Response.json({ tag_name: 'v2.19.17', body: 'upstream', assets: [{ url: 'should-not-download' }] }); } });
+  const home = folder(t);
+  fs.mkdirSync(path.join(home, '.gemini', 'antigravity', 'plugin_data', 'agy-powertools'), { recursive: true });
+  const result = await checkUpstreamUpdates({ currentVersion: '2.19.16-native.4', home, env: {}, fetcher: async url => { calls.push(url); return Response.json({ tag_name: 'v2.19.17', body: 'upstream', assets: [{ url: 'should-not-download' }] }); } });
   assert.equal(result.status, 'available'); assert.equal(result.canInstall, false); assert.equal(result.asset, undefined); assert.equal(calls.length, 1); assert.match(calls[0], /WhiteBr1ck/);
+});
+
+test('upstream detection defaults to createUpdateFetcher honoring isolated maintenanceHome proxy', async t => {
+  const home = folder(t);
+  const dataDir = path.join(home, '.gemini', 'antigravity', 'plugin_data', 'agy-powertools');
+  fs.mkdirSync(dataDir, { recursive: true });
+  let connectTarget = '';
+  const proxyServer = net.createServer(socket => {
+    socket.once('data', chunk => {
+      connectTarget = chunk.toString('latin1').split('\r\n')[0];
+      socket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n');
+    });
+  });
+  await new Promise(resolve => proxyServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => proxyServer.close());
+  const { port } = proxyServer.address();
+  fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({ proxyEnabled: true, proxyUrl: `http://127.0.0.1:${port}` }));
+  let fallbackCalls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    fallbackCalls += 1;
+    return Response.json({ tag_name: 'v2.19.18', body: 'ok', assets: [] });
+  });
+  const result = await checkUpstreamUpdates({ currentVersion: '2.19.18-native.2', home, env: {} });
+  assert.match(connectTarget, /^CONNECT api\.github\.com:443 /);
+  assert.equal(fallbackCalls, 1);
+  assert.equal(result.status, 'current');
 });
 test('compatible update list excludes plain upstream releases in the fork', async () => {
   let fetched;
