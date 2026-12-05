@@ -5422,6 +5422,46 @@ test('PR #166 autoAllow, PR #172 sidebarRunningGroupKeepUnread, PR #175 betaSide
   sshWinUi.find(sshWinTree, 'agy-settings-cat-accounts').props.onClick();
   sshWinTree = sshWinUi.renderSettings();
   assert.equal(sshWinUi.find(sshWinTree, 'agy-setting-row-windowsDirectLauncher'), null);
+
+  // Host-scoped Windows Direct Launcher renders host shortcut name while keeping Antigravity (Powertools).lnk default
+  let hostExists = false;
+  const hostWinUi = createPanelHarness(
+    null,
+    { enabled: true },
+    {
+      platform: 'win32',
+      windowsDirectLauncher: () => ({
+        supported: true,
+        exists: hostExists,
+        shortcutName: 'Antigravity Lab (Powertools).lnk',
+        cliCommand: '"C:\\Host\\Antigravity Lab.exe" --remote-debugging-port=0'
+      }),
+      createWindowsDirectLauncher: async () => {
+        hostExists = true;
+        return { ok: true, exists: true, shortcutName: 'Antigravity Lab (Powertools).lnk' };
+      },
+      removeWindowsDirectLauncher: async () => {
+        hostExists = false;
+        return { ok: true, exists: false, shortcutName: 'Antigravity Lab (Powertools).lnk' };
+      }
+    }
+  );
+  let hostTree = hostWinUi.renderSettings();
+  hostWinUi.find(hostTree, 'agy-settings-cat-accounts').props.onClick();
+  hostTree = hostWinUi.renderSettings();
+  const hostRow = hostWinUi.find(hostTree, 'agy-setting-row-windowsDirectLauncher');
+  assert.ok(hostRow);
+  const hostRowDesc = String(hostRow.props?.description || '');
+  assert.ok(hostRowDesc.includes('Antigravity Lab (Powertools).lnk'));
+  assert.equal(hostRowDesc.includes('Antigravity (Powertools).lnk'), false);
+  hostWinUi.find(hostTree, 'agy-win-launcher-create').props.onClick();
+  await new Promise(r => setImmediate(r));
+  hostTree = hostWinUi.renderSettings();
+  assert.ok(hostWinUi.collectText(hostWinUi.find(hostTree, 'agy-win-launcher-feedback')).includes('Antigravity Lab (Powertools).lnk'));
+  hostWinUi.find(hostTree, 'agy-win-launcher-remove').props.onClick();
+  await new Promise(r => setImmediate(r));
+  hostTree = hostWinUi.renderSettings();
+  assert.ok(hostWinUi.collectText(hostWinUi.find(hostTree, 'agy-win-launcher-feedback')).includes('Antigravity Lab (Powertools).lnk'));
 });
 
 test('Windows switch distinguishes worker readiness, reload drift, temporary vault errors and desktop confirmation', async () => {

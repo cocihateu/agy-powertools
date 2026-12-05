@@ -1,13 +1,15 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { NATIVE_PROVIDER_API_VERSION } from './native-providers.mjs';
 import hostUpdate from './host-update.cjs';
+import { createHostWindowsLauncher } from './internal/host-launcher.mjs';
 import { setHostNetworkSettings } from './network.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let activeProfile;
-const restricted = { multiAccount: false, autoSwitchAccount: false, accountSwitcher: false, macAutoRelaunch: false, autoInstallUpdates: false, externalSubagents: false, syncEnabled: false, includeCliUsage: false, autoAllow: false };
+const restricted = { multiAccount: false, autoSwitchAccount: false, accountSwitcher: false, macAutoRelaunch: false, autoInstallUpdates: false, externalSubagents: false, syncEnabled: false, includeCliUsage: false };
 function absolute(value, label) { if (typeof value !== 'string' || !path.isAbsolute(value)) throw Error(`${label} must be an absolute path`); return path.resolve(value); }
 function accountAdapter() {
   const state = () => ({ accounts: [], activeId: '', supported: false });
@@ -49,10 +51,11 @@ export async function startDesktopHost({ apiVersion, profileDir, sessionDataDir,
     reset() { raw.reset(); return this.set(managed); },
   };
   const unavailable = () => { throw Error('Use the host or the standalone Powertools installer for this operation; no original client will be modified.'); };
-  const launcher = { inspect: () => ({ exists: false, supported: false, managedByHost: true }), create: unavailable, remove: unavailable, reveal: unavailable };
+  const macLauncher = { inspect: () => ({ exists: false, supported: false, managedByHost: true }), create: unavailable, remove: unavailable, reveal: unavailable };
+  const windowsLauncher = createHostWindowsLauncher({ execPath: process.execPath, home: os.homedir(), env, dataDir: data });
   const runtime = startNativeIntegration({
     parseSessionData, portFile, dataDir: data, pluginDir: root, home: maintenanceHome, env, wsl: false,
-    settings, accountsStore: accountAdapter(), windowsLauncher: launcher, macLauncher: launcher,
+    settings, accountsStore: accountAdapter(), windowsLauncher, macLauncher,
     scheduleRelaunch() { restart(); return { scheduled: true, confirmed: true, scope: 'host' }; },
     verifyRelaunch: async value => value,
     installUpdate: ({ expectedVersion } = {}) => hostUpdate.stageHostUpdate({ pluginDir: root, dataDir: data, expectedVersion, restart, home: maintenanceHome, env }),
