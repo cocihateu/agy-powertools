@@ -74,7 +74,7 @@ export function createNativeProviderRegistry() {
     if (!ID.test(id) || !PREFIX.test(prefix)) throw Error('Invalid provider identity');
     if (!provider || typeof provider.extendCatalogue !== 'function' || typeof provider.generate !== 'function') throw Error('Provider needs extendCatalogue and generate');
     for (const item of records.values()) if (item.id === id || item.prefix.startsWith(prefix) || prefix.startsWith(item.prefix)) throw Error('Provider id/prefix collision');
-    const item = { ...provider, id, prefix }; records.set(id, item);
+    const item = { id, prefix, extendCatalogue: provider.extendCatalogue.bind(provider), generate: provider.generate.bind(provider), dispose: typeof provider.dispose === 'function' ? provider.dispose.bind(provider) : undefined }; records.set(id, item);
     return () => records.delete(id);
   }
   return {

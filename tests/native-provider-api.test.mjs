@@ -50,3 +50,15 @@ test('network public API applies proxy and avoids the repeated-restart warning',
   assert.equal(prepareHostNetwork(options).status().mismatch, false);
   saved.proxyEnabled = false; fs.writeFileSync(file, JSON.stringify(saved)); const direct = prepareHostNetwork(options); assert.equal(direct.status().reason, 'disabled'); assert.equal(env.AGY_POWERTOOLS_PROXY_SPEC, undefined); assert.equal(env.HTTPS_PROXY, undefined);
 });
+
+test('class-based providers retain their methods and receiver', async () => {
+  class Provider { constructor() { this.called = 0; } extendCatalogue(c) { this.called++; return c; } generate() { return this.called; } }
+  const registry = createNativeProviderRegistry(); registry.registerNativeModelProvider(id, 'example-', new Provider());
+  registry.route.rewriteCatalogue(original()); assert.equal(await registry.route.handle({model:'example-test'},{}),1);
+});
+test('disabled proxy with a retained URL uses direct Cloud transport', async t => {
+  const dir=temporary(t),map=new Map();fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,'settings.json'),JSON.stringify({proxyEnabled:false,proxyUrl:'http://127.0.0.1:17878'}));
+  const commandLine={removeSwitch:key=>map.delete(key),appendSwitch:(key,value)=>map.set(key,value),getSwitchValue:key=>map.get(key)||''};
+  const runtime=prepareHostNetwork({apiVersion:1,dataDir:dir,commandLine,env:{}});
+  const agent=runtime.createCloudAgent('https://example.com');try{assert.equal(agent.constructor.name,'Agent');assert.equal(runtime.browserProxy.mode,'direct');}finally{agent.destroy();}
+});

@@ -54,7 +54,7 @@ export async function startDesktopHost({ apiVersion, profileDir, sessionDataDir,
     settings, accountsStore: accountAdapter(), windowsLauncher: launcher, macLauncher: launcher,
     scheduleRelaunch() { restart(); return { scheduled: true, confirmed: true, scope: 'host' }; },
     verifyRelaunch: async value => value,
-    installUpdate: ({ expectedVersion } = {}) => hostUpdate.stageHostUpdate({ pluginDir: root, dataDir: data, expectedVersion, restart }),
+    installUpdate: ({ expectedVersion } = {}) => hostUpdate.stageHostUpdate({ pluginDir: root, dataDir: data, expectedVersion, restart, home: maintenanceHome, env }),
     onMissingDebugPort() { onStatus('waiting-for-host-debug-port'); },
     onStatus,
   });

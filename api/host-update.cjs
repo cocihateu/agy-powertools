@@ -27,12 +27,12 @@ async function download(url,fetcher,maxBytes){
  }
  throw Error('Too many release redirects');
 }
-async function stageHostUpdate({pluginDir,dataDir,expectedVersion,restart,fetcher,checkRelease}={}){
+async function stageHostUpdate({pluginDir,dataDir,expectedVersion,restart,fetcher,checkRelease,home=path.join(dataDir || '', 'maintenance-home'),env=process.env}={}){
  const current=ownedDirectory(pluginDir);const pending=pendingFile(dataDir);fs.mkdirSync(dataDir,{recursive:true,mode:0o700});
  const lock=path.join(dataDir,'native-update.lock');const fd=fs.openSync(lock,'wx',0o600);let stage;
  try{
   if(fs.existsSync(pending))throw Error('An update is already staged; restart this host');
-  const updates=await import('../lib/updates.mjs');const pkg=await import('../lib/package.mjs');const fetchImpl=fetcher||updates.createUpdateFetcher();
+  const updates=await import('../lib/updates.mjs');const pkg=await import('../lib/package.mjs');const fetchImpl=fetcher||updates.createUpdateFetcher({home,env});
   const release=await (checkRelease||updates.checkForUpdates)({currentVersion:current.version,project:{githubUrl:REPO,manualUpdatesOnly:true},fetcher:fetchImpl});
   if(release.status!=='available'||!release.canInstall||!release.asset)throw Error('No built compatible fork release is available');
   if(expectedVersion&&release.version!==expectedVersion)throw Error('Fork release changed; check again');

@@ -6997,7 +6997,8 @@ test('Beta AI backend RPCs: zero-byte injection when off, lazy beta.ensureLoaded
   assert.equal(bootCode.includes('data-agy-translate-root'), false);
   assert.equal(bootCode.includes('agy-composer-ghost-text'), false);
 
-  const dataDir = mkdtempSync(join(tmpdir(), 'agy-beta-host-'));
+  // Use the physical fixture root on macOS; production symlink rejection stays on.
+  const dataDir = (await import('node:fs')).realpathSync(mkdtempSync(join(tmpdir(), 'agy-beta-host-')));
   const portFile = join(dataDir, 'port');
   const origin = 'https://127.0.0.1:5200';
   const fetchBefore = globalThis.fetch;

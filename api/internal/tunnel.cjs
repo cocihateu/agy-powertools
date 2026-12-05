@@ -37,7 +37,7 @@ class TunnelAgent extends https.Agent {
 function createCloudAgent(upstream,proxy,options={}) {
   const url=new URL(upstream);
   if(url.protocol==='http:') return new http.Agent({keepAlive:true,...options});
-  if(!proxy.url) return new https.Agent({keepAlive:true,...options});
+  if(proxy.enabled===false || !proxy.url) return new https.Agent({keepAlive:true,...options});
   if(['localhost','127.0.0.1','[::1]'].includes(url.hostname)) return new https.Agent({keepAlive:true,...options});
   return new TunnelAgent(proxy.url,options);
 }
