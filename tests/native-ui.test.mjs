@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import { resolveCurrentAccount } from '../lib/account-helpers.mjs';
 import { getLocalePack } from '../lib/locales/index.mjs';
 import { toZhTw } from '../lib/zh-tw.mjs';
+import { sendHostReply } from '../lib/native-host.mjs';
 
 const source = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8');
 
@@ -15388,4 +15389,263 @@ test('auth route discovers a saved previous account without initiating a switch'
   await panelsEnv.change({ language: 'en' });
   assert.equal(mounted, null);
   p.context.__agyPowertools.dispose();
+});
+
+test('Issue #390: keepTurnOutline attaches native-only hover tips when Antigravity disables navigator triggers (.invisible / data-fits=false) and clears them when native recovers', async () => {
+  const p = page(true);
+  p.context.location.pathname = '/c/conv-outline-390';
+  const timers = [];
+  p.context.setTimeout = (fn, ms) => { const entry = { fn, ms, cleared: false }; timers.push(entry); return timers.length; };
+  p.context.clearTimeout = id => { if (timers[id - 1]) timers[id - 1].cleared = true; };
+  const flushTimers = () => {
+    for (let i = 0; i < 4; i++) {
+      for (const entry of timers) {
+        if (!entry.cleared && entry.ms <= 200) { entry.cleared = true; entry.fn(); }
+      }
+    }
+  };
+
+  const makeBtn = (attrs = {}) => {
+    const map = new Map(Object.entries(attrs));
+    return {
+      isConnected: true,
+      getAttribute: k => (map.has(k) ? map.get(k) : null),
+      setAttribute: (k, v) => map.set(k, String(v)),
+      removeAttribute: k => map.delete(k),
+      hasAttribute: k => map.has(k)
+    };
+  };
+
+  const turnBtn1 = makeBtn({ 'aria-label': 'Turn 1', 'data-step-index': '0', 'data-trigger-disabled': '' });
+  const turnBtn2 = makeBtn({ 'aria-label': 'Turn 2', 'data-step-index': '3', 'data-trigger-disabled': '' });
+  const chapterBtn = makeBtn({
+    'data-testid': 'conversation-navigator-group',
+    'data-group-key': 'chapter:3',
+    'aria-label': '11月17日周二, 5:36 – 22:49, 2 turns',
+    'data-trigger-disabled': ''
+  });
+  let navButtons = [turnBtn1, turnBtn2];
+  const navClasses = new Set(['invisible']);
+  const navAttrs = new Map([['data-testid', 'conversation-navigator'], ['data-fits', 'false']]);
+  const nativeNav = {
+    isConnected: true,
+    classList: { contains: c => navClasses.has(c) },
+    get className() { return [...navClasses].join(' '); },
+    getAttribute: k => (navAttrs.has(k) ? navAttrs.get(k) : null),
+    hasAttribute: k => navAttrs.has(k),
+    querySelectorAll: sel => (sel === 'button,[role="button"]' ? navButtons : []),
+    getBoundingClientRect: () => ({ width: 28, height: 180 })
+  };
+  p.context.getComputedStyle = el => (el === nativeNav ? { visibility: 'visible', display: 'flex', opacity: '1' } : {});
+  const view = {
+    isConnected: true,
+    children: [],
+    append(n) { n.isConnected = true; this.children.push(n); },
+    insertBefore(n) { n.isConnected = true; this.children.push(n); },
+    querySelector: sel => (sel === '[data-testid="conversation-navigator"]' ? nativeNav : null)
+  };
+  const origQuery = p.document.querySelector.bind(p.document);
+  p.document.querySelector = sel => (sel === '[data-testid="conversation-view"]' ? view : origQuery(sel));
+
+  let outlineMounts = 0;
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyNativeAdapter.wrap = el => el;
+  const origCreateRoot = p.context.ReactDOM.createRoot;
+  p.context.ReactDOM.createRoot = mount => {
+    const r = origCreateRoot(mount);
+    return {
+      render(tree) { if (mount?.dataset?.agyPowertoolsRoot === 'outline') outlineMounts++; return r.render(tree); },
+      unmount() { return r.unmount(); }
+    };
+  };
+  const attrObservers = [];
+  const OrigMO = p.context.MutationObserver;
+  p.context.MutationObserver = class extends OrigMO {
+    constructor(cb) { super(cb); this._cb = cb; this._targets = []; }
+    observe(target, opts) { this._targets.push(target); if (target === nativeNav) attrObservers.push(this); return super.observe?.(target, opts); }
+    trigger() { this._cb([]); }
+  };
+  p.context.__agyPanels = () => ({ Page: () => null, Outline: () => null, dispose() {} });
+  const settings = { enabled: true, keepTurnOutline: true, language: 'zh-CN' };
+  p.context.__agyInitialSettings = { ...settings };
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    const result = req.method === 'state'
+      ? {
+          conversationId: 'conv-outline-390',
+          turns: [
+            { turnNumber: 1, stepIndex: 0, promptTitle: '修复大纲悬停提示' },
+            { turnNumber: 2, stepIndex: 3, promptTitle: '补充单元测试' }
+          ],
+          requests: [], totals: { costUsd: 0 }, context: { currentTokens: 0, limit: 1000000, ratio: 0 }, settings
+        }
+      : settings;
+    queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, result));
+  };
+
+  vm.runInContext(source, p.context);
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  flushTimers();
+
+  // 1. Zero fallback redraw; pointer-events CSS restored; native turn buttons get right-placed tips
+  assert.equal(outlineMounts, 0, 'Must reuse native conversation-navigator without redrawing fallback Outline');
+  assert.ok(
+    p.nodes.some(n => String(n?.textContent || '').includes('html[data-agy-keep-outline] [data-testid="conversation-navigator"].invisible :is(ol,button,[role="button"]){pointer-events:auto!important}')),
+    'CSS must restore pointer-events on native invisible navigator buttons'
+  );
+  assert.equal(turnBtn1.getAttribute('data-pt-tip'), '1. 修复大纲悬停提示');
+  assert.equal(turnBtn1.getAttribute('data-pt-tip-place'), 'right');
+  assert.equal(turnBtn2.getAttribute('data-pt-tip'), '2. 补充单元测试');
+
+  // 2. Chapter mode combines native aria-label with the chapter's first turn preview
+  navButtons = [chapterBtn];
+  attrObservers.at(-1).trigger();
+  flushTimers();
+  assert.equal(chapterBtn.getAttribute('data-pt-tip'), '11月17日周二, 5:36 – 22:49, 2 turns\n补充单元测试');
+  assert.equal(turnBtn1.getAttribute('data-pt-tip'), null, 'Removed button tips must be cleaned up');
+
+  // 3. When wide window restores native tooltips (not invisible, data-fits=true, no data-trigger-disabled), tips are stripped so no double tooltip occurs
+  navClasses.delete('invisible');
+  navAttrs.set('data-fits', 'true');
+  chapterBtn.removeAttribute('data-trigger-disabled');
+  attrObservers.at(-1).trigger();
+  flushTimers();
+  assert.equal(chapterBtn.getAttribute('data-pt-tip'), null, 'Must remove plugin tip once native Base UI hover card is active');
+
+  // 4. Re-enter invisible mode, then dispose() must cleanly strip attributes
+  navClasses.add('invisible');
+  navAttrs.set('data-fits', 'false');
+  attrObservers.at(-1).trigger();
+  flushTimers();
+  assert.ok(chapterBtn.getAttribute('data-pt-tip'));
+  p.context.__agyPowertools.dispose();
+  assert.equal(chapterBtn.getAttribute('data-pt-tip'), null);
+  assert.equal(chapterBtn.getAttribute('data-agy-native-outline-tip'), null);
+});
+
+test('chunked RPC replies reassemble end-to-end, dashboard uses 30s timeout and knownDataVersion reuse, and abort/timeout/dispose clean up', async () => {
+  const p = page(true);
+  const timers = new Map();
+  let nextTimerId = 1;
+  const dashboardTimeouts = [];
+  p.context.setTimeout = (fn, ms) => {
+    const id = nextTimerId++;
+    timers.set(id, { fn, ms });
+    return id;
+  };
+  p.context.clearTimeout = id => { timers.delete(id); };
+  let env;
+  p.context.__agyInitialSettings = { enabled: true };
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyNativeAdapter.capabilities = () => ({ email: 'alice@example.com' });
+  p.context.__agyPanels = value => { env = value; return { Page: () => null, dispose() {} }; };
+
+  const dashRequests = [];
+  let handleDashboard = () => {};
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    if (req.method === 'dashboard') {
+      const latestTimer = [...timers.entries()].at(-1);
+      dashboardTimeouts.push(latestTimer);
+      dashRequests.push(req);
+      handleDashboard(req);
+      return;
+    }
+    queueMicrotask(() => p.context.__agyPowertoolsReceive?.(req.id, p.context.__agyInitialSettings));
+  };
+
+  vm.runInContext(source, p.context);
+  await new Promise(resolve => setImmediate(resolve));
+
+  const fullV1 = {
+    dataVersion: 1,
+    fxRate: 7.2,
+    totalRequests: 1,
+    totalErrors: 0,
+    accountEmails: ['alice@example.com'],
+    requests: [{ id: 'r-1', projectName: '中文🚀项目', costUsd: 0.12 }],
+    errors: [{ id: 'e-1', error: 'rate limit' }],
+    days: [{ day: '2026-12-05', requests: 1 }]
+  };
+  const v1Json = JSON.stringify(fullV1);
+  const splitAt = v1Json.indexOf('\uD83D\uDE80') + 1;
+  handleDashboard = req => {
+    queueMicrotask(() => sendHostReply(
+      { send: async (_m, params) => ({ result: { value: vm.runInContext(params.expression, p.context) } }) },
+      1, req.id, fullV1, { chunkChars: splitAt }
+    ));
+  };
+  const r1 = await env.loadDashboard(false, { refreshQuota: false });
+  assert.equal(dashboardTimeouts[0][1].ms, 30000);
+  assert.equal(Object.hasOwn(dashRequests[0], 'knownDataVersion'), false);
+  assert.equal(r1.requests[0].projectName, '中文🚀项目');
+
+  const cachedRequestsRef = p.context.__agyPowertools.dashboard.requests;
+  const cachedErrorsRef = p.context.__agyPowertools.dashboard.errors;
+  const cachedEmailsRef = p.context.__agyPowertools.dashboard.accountEmails;
+  const cachedDaysRef = p.context.__agyPowertools.dashboard.days;
+  handleDashboard = req => {
+    queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, {
+      unchanged: true,
+      dataVersion: 1,
+      fxRate: 7.35,
+      totalRequests: 1,
+      totalErrors: 0
+    }));
+  };
+  const r2 = await env.loadDashboard(false, { refreshQuota: false });
+  assert.equal(dashRequests[1].knownDataVersion, 1);
+  assert.equal(Object.hasOwn(r2, 'unchanged'), false);
+  assert.equal(r2.fxRate, 7.35);
+  assert.equal(r2.requests, cachedRequestsRef);
+  assert.equal(r2.errors, cachedErrorsRef);
+  assert.equal(r2.accountEmails, cachedEmailsRef);
+  assert.equal(r2.days, cachedDaysRef);
+
+  const fullV99 = {
+    dataVersion: 99,
+    fxRate: 7.4,
+    totalRequests: 1,
+    totalErrors: 0,
+    accountEmails: ['bob@example.com'],
+    requests: [{ id: 'r-99', projectName: 'refetched' }],
+    errors: [],
+    days: [{ day: '2026-12-05', requests: 1 }]
+  };
+  let mismatchCalls = 0;
+  handleDashboard = req => {
+    mismatchCalls += 1;
+    queueMicrotask(() => p.context.__agyPowertoolsReceive(
+      req.id,
+      mismatchCalls === 1 ? { unchanged: true, dataVersion: 99 } : fullV99
+    ));
+  };
+  const r3 = await env.loadDashboard(false, { refreshQuota: false });
+  assert.equal(mismatchCalls, 2);
+  assert.equal(dashRequests[2].knownDataVersion, 1);
+  assert.equal(Object.hasOwn(dashRequests[3], 'knownDataVersion'), false);
+  assert.equal(r3.dataVersion, 99);
+  assert.equal(r3.requests[0].id, 'r-99');
+
+  handleDashboard = () => {};
+  const timedOut = env.loadDashboard(true, { refreshQuota: false });
+  const timeoutReq = dashRequests.at(-1);
+  assert.equal(Object.hasOwn(timeoutReq, 'knownDataVersion'), false);
+  assert.equal(p.context.__agyPowertoolsReceiveChunk(timeoutReq.id, 0, 3, '{"a":'), 'ok');
+  dashboardTimeouts.at(-1)[1].fn();
+  await assert.rejects(() => timedOut, /连接中断/);
+  assert.equal(p.context.__agyPowertoolsReceiveChunk(timeoutReq.id, 1, 3, '1}'), 'abort');
+
+  const tooMany = env.loadDashboard(true, { refreshQuota: false });
+  const tooManyReq = dashRequests.at(-1);
+  assert.equal(p.context.__agyPowertoolsReceiveChunk(tooManyReq.id, 0, 513, '{}'), 'abort');
+  await assert.rejects(() => tooMany, /连接中断/);
+
+  const disposed = env.loadDashboard(true, { refreshQuota: false });
+  const disposedReq = dashRequests.at(-1);
+  assert.equal(p.context.__agyPowertoolsReceiveChunk(disposedReq.id, 0, 2, '{"x":'), 'ok');
+  p.context.__agyPowertools.dispose();
+  await assert.rejects(() => disposed, /已断开/);
+  assert.equal(p.context.__agyPowertoolsReceiveChunk, undefined);
 });
