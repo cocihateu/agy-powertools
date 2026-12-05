@@ -54,7 +54,7 @@ export async function startDesktopHost({ apiVersion, profileDir, sessionDataDir,
   const macLauncher = { inspect: () => ({ exists: false, supported: false, managedByHost: true }), create: unavailable, remove: unavailable, reveal: unavailable };
   const windowsLauncher = createHostWindowsLauncher({ execPath: process.execPath, home: os.homedir(), env, dataDir: data });
   const runtime = startNativeIntegration({
-    parseSessionData, portFile, dataDir: data, pluginDir: root, home: maintenanceHome, env, wsl: false,
+    parseSessionData, portFile, dataDir: data, pluginDir: root, home: maintenanceHome, env, wsl: false, matchLoopbackHub: true,
     settings, accountsStore: accountAdapter(), windowsLauncher, macLauncher,
     scheduleRelaunch() { restart(); return { scheduled: true, confirmed: true, scope: 'host' }; },
     verifyRelaunch: async value => value,
@@ -63,5 +63,5 @@ export async function startDesktopHost({ apiVersion, profileDir, sessionDataDir,
     onStatus,
   });
   activeProfile = profile;
-  return Object.freeze({ apiVersion: 1, ready: runtime.ready, health: () => runtime.health(), close: async () => { try { await runtime(); } finally { activeProfile = undefined; } }, settings });
+  return Object.freeze({ apiVersion: 1, ready: runtime.ready, check: () => runtime.check(), health: () => runtime.health(), close: async () => { try { await runtime(); } finally { activeProfile = undefined; } }, settings });
 }

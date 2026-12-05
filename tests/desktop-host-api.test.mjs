@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { startDesktopHost } from '../api/desktop-host.mjs';
+import { startNativeIntegration } from '../lib/native-host.mjs';
 import {
   HOST_WINDOWS_DIRECT_LAUNCHER_MARKER,
   HOST_WINDOWS_DIRECT_LAUNCHER_NAME,
@@ -53,6 +56,8 @@ test('startDesktopHost enables opt-in autoAllow while keeping host-managed restr
     restart: () => {}
   });
   await runtime.ready;
+  assert.equal(typeof runtime.check, 'function');
+  await runtime.check();
 
   assert.equal(runtime.settings.get().autoAllow, false);
 
@@ -289,4 +294,123 @@ test('createHostWindowsLauncher creates and verifies real .lnk via PowerShell on
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('matchLoopbackHub attaches non-matching root Hub titles and queues in-flight stop.check calls', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-loopback-hub-'));
+  const portFile = join(root, 'DevToolsActivePort');
+  const target = {
+    id: 'hub-landing',
+    type: 'page',
+    title: 'AGY Lab Fork',
+    url: 'https://127.0.0.1:54321/',
+    webSocketDebuggerUrl: 'ws://127.0.0.1:1234/devtools/page/hub-landing'
+  };
+
+  let listRequests = 0;
+  let holdSecondPoll = null;
+  let secondPollStarted;
+  const secondPollEntered = new Promise(resolve => { secondPollStarted = resolve; });
+  let thirdPollSeen;
+  const thirdPollArrived = new Promise(resolve => { thirdPollSeen = resolve; });
+
+  const server = createServer((req, res) => {
+    if (req.url !== '/json/list') {
+      res.writeHead(404).end();
+      return;
+    }
+    listRequests += 1;
+    const reply = () => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify([target]));
+    };
+    if (holdSecondPoll && listRequests === 3) {
+      thirdPollSeen();
+      reply();
+      return;
+    }
+    if (holdSecondPoll && listRequests === 2) {
+      secondPollStarted();
+      holdSecondPoll.then(reply);
+      return;
+    }
+    reply();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address();
+  writeFileSync(portFile, `${port}\n`);
+
+  const createMockConnector = counts => async () => {
+    counts.connects += 1;
+    return {
+      socket: { addEventListener() {}, close() {} },
+      onEvent() {},
+      async send(method, params) {
+        if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } };
+        if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'script' };
+        if (method === 'Runtime.evaluate' && params?.expression?.includes('const isHub=')) {
+          return { result: { value: { isHub: true, ua: 'Antigravity/2.38.0' } } };
+        }
+        return { result: { value: false } };
+      }
+    };
+  };
+
+  let defaultHost;
+  let forkHost;
+  t.after(async () => {
+    await defaultHost?.().catch(() => {});
+    await forkHost?.().catch(() => {});
+    server.closeAllConnections?.();
+    server.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const defaultCounts = { connects: 0 };
+  const defaultDir = join(root, 'default-data');
+  mkdirSync(defaultDir, { recursive: true });
+  defaultHost = startNativeIntegration({
+    portFile,
+    dataDir: defaultDir,
+    wsl: false,
+    parseSessionData: () => ({}),
+    onStatus: () => {},
+    discover: async () => ['sampleNativeName'],
+    connect: createMockConnector(defaultCounts)
+  });
+  await defaultHost.ready;
+  assert.equal(defaultCounts.connects, 0);
+  await defaultHost();
+  defaultHost = null;
+
+  listRequests = 0;
+  const forkCounts = { connects: 0 };
+  const forkDir = join(root, 'fork-data');
+  mkdirSync(forkDir, { recursive: true });
+  forkHost = startNativeIntegration({
+    portFile,
+    dataDir: forkDir,
+    matchLoopbackHub: true,
+    wsl: false,
+    parseSessionData: () => ({}),
+    onStatus: () => {},
+    discover: async () => ['sampleNativeName'],
+    connect: createMockConnector(forkCounts)
+  });
+  await forkHost.ready;
+  assert.equal(forkCounts.connects, 1);
+
+  let releaseSecondPoll;
+  holdSecondPoll = new Promise(resolve => { releaseSecondPoll = resolve; });
+  const inFlightPoll = forkHost.check();
+  await secondPollEntered;
+  await forkHost.check();
+  releaseSecondPoll();
+  await inFlightPoll;
+  await Promise.race([
+    thirdPollArrived,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('Expected queued follow-up poll')), 2000))
+  ]);
+  assert.equal(listRequests, 3);
 });
