@@ -201,7 +201,10 @@ test('createHostWindowsLauncher manages only host-specific .lnk, protects origin
     assert.equal(revealed.revealed, true);
     assert.equal(revealCalls.length, 1);
     assert.equal(revealCalls[0].cmd, 'explorer.exe');
-    assert.deepEqual(revealCalls[0].args, [`/select,"${expectedShortcut.replace(/\//g, '\\')}"`]);
+    const expectedSelectPath = /^[a-zA-Z]:[\\/]/.test(expectedShortcut)
+      ? expectedShortcut.replace(/\//g, '\\')
+      : expectedShortcut;
+    assert.deepEqual(revealCalls[0].args, [`/select,"${expectedSelectPath}"`]);
 
     const removed = launcher.remove({ home: maintenanceHome, sandbox: true });
     assert.equal(removed.ok, true);
