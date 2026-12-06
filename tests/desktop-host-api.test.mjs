@@ -1409,3 +1409,62 @@ test('host accounts non-reload add selects new account without leaving pending s
     assert.equal(f.calls.some(c => c[0] === 'reloadActive'), false);
   }
 });
+
+
+test('host accounts completeAdd accepts verified host ahead of old UI but rejects genuine mismatches', async t => {
+  for (const uiLag of ['one@example.com', '']) {
+    const f = hostAccountsFixture(t);
+    const { accounts: [one, two] } = await f.store.listAsync();
+    await f.store.prepareAdd({ pendingAlias: 'Work' });
+    f.listing.accounts.forEach(a => { a.current = a.email === two.email; });
+    const added = await f.store.completeAdd({ email: uiLag, prevEmail: one.email });
+    assert.equal(added.ok, true);
+    assert.equal(added.account.email, two.email);
+    assert.equal(added.account.alias, 'Work');
+    assert.equal(f.store.previousWorkingAccount().id, one.id);
+    assert.deepEqual(f.calls.find(c => c[0] === 'reloadActive'), ['reloadActive', two.email]);
+  }
+  for (const current of ['one@example.com', 'three@example.com']) {
+    const f = hostAccountsFixture(t, [{ email: 'one@example.com', current: true }, { email: 'two@example.com' }, { email: 'three@example.com' }]);
+    await f.store.prepareAdd();
+    f.listing.accounts.forEach(a => { a.current = a.email === current; });
+    await assert.rejects(f.store.completeAdd({ email: 'two@example.com', prevEmail: 'one@example.com' }), /does not match/);
+    assert.equal(f.calls.some(c => c[0] === 'reloadActive'), false);
+  }
+});
+
+import { createExternalAgentService } from '../lib/external-agent.mjs';
+test('host external agents forward isolated dataDir and real user home through API and Codex discovery', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-host-external-context-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dataDir = join(root, 'profile', 'powertools'), home = join(root, 'user-home'), cwd = join(root, 'workspace');
+  mkdirSync(dataDir, { recursive: true }); mkdirSync(cwd, { recursive: true });
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ enabled: true, externalSubagents: true }));
+  const env = { ANTIGRAVITY_APP_DATA_DIR: join(root, 'profile', 'gemini', 'agy-lab') };
+  const provider = { id: 'p', name: 'Test', protocol: 'openai', baseUrl: 'https://api.example.com/v1', apiKey: 'test', models: ['m'] };
+  const providerStore = { list: () => [provider], get: () => provider,
+    resolveModel: () => ({ ok: true, provider, protocol: 'openai', baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: 'm' }),
+    resolveModelAsync: async () => ({ ok: true, provider, protocol: 'openai', baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: 'm' }) };
+  const calls = [];
+  const service = createExternalAgentService({ dataDir, home, env, providerStore,
+    listCodexModelsFn: async options => { calls.push(['codex', options]); return { available: false, models: [] }; },
+    completeAgentTurnFn: async options => { calls.push(['agent', options]); return { ok: true, text: 'Done', toolCalls: [], usage: { inputTokens: 10, outputTokens: 2 } }; } });
+  assert.equal((await service.ask({ target: 'p::m', prompt: 'Hello' })).ok, true);
+  const run = await service.runWorker({ target: 'p::m', prompt: 'Inspect', cwd });
+  assert.equal(run.ok, true, JSON.stringify(run));
+  await service.ask({ target: 'codex::m', prompt: 'Discover only' });
+  for (const [kind, options] of calls) {
+    assert.equal(options.home, home);
+    assert.equal(options.env, env);
+    if (kind === 'agent') assert.equal(options.dataDir, dataDir);
+  }
+  assert.ok(calls.filter(c => c[0] === 'agent').length >= 2);
+  assert.ok(calls.some(c => c[0] === 'codex'));
+  let textRequest;
+  const textService = createExternalAgentService({ dataDir, home, env, providerStore,
+    completeTextFn: async options => { textRequest = options; return 'Text answer'; } });
+  assert.equal((await textService.ask({ target: 'p::m', prompt: 'Text' })).ok, true);
+  assert.equal(textRequest.dataDir, dataDir); assert.equal(textRequest.home, home); assert.equal(textRequest.env, env);
+  const nativeSourceCode = readFileSync(new URL('../lib/native-host.mjs', import.meta.url), 'utf8');
+  assert.ok(nativeSourceCode.includes('createExternalAgentService({ dataDir, home: resolvedUserHome, env, providerStore: aiProviders })'));
+});

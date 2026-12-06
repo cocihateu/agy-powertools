@@ -189,7 +189,10 @@ export function createHostAccountsStore(directory, { hostAccounts, now = () => D
       const alias = state.pendingAlias;
       await readHost(state); requireSupported();
       const newEmail = currentEmail;
-      if (emailOf(email) && emailOf(email) !== newEmail) throw new Error('Host current account does not match the desktop login');
+      const uiEmail = emailOf(email);
+      // OAuth can update the verified host slot before Redux leaves the previous email.
+      const hostAheadOfUi = Boolean(newEmail && oldEmail && newEmail !== oldEmail && (!uiEmail || uiEmail === oldEmail));
+      if (uiEmail && uiEmail !== newEmail && !hostAheadOfUi) throw new Error('Host current account does not match the desktop login');
       if (!newEmail || newEmail === oldEmail) {
         state.pendingAlias = ''; save(state);
         return response(state, { ok: true, relaunching: false, manualRestartRequired: false });
