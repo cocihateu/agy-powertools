@@ -289,3 +289,30 @@ test('turnValueSig and stateValueSig include L1 responseModel fields so memo cac
   assert.notEqual(stateValueSig(baseState), stateValueSig({ ...baseState, latestResponseModel: 'gemini-4-neon-a' }));
   assert.notEqual(stateValueSig(baseState), stateValueSig({ ...baseState, modelBreakdown: [{ id: 'gemini-4-neon', responseModels: ['gemini-4-neon', 'gemini-4-neon-a'] }] }));
 });
+
+
+test('gateway-prefixed models match their bare response IDs without hiding real cross-family returns', () => {
+  assert.equal(classifyModelRouting({ model: 'any/gpt-6.1-sol (Medium)', responseModel: 'gpt-6.1-sol' }).kind, 'matched');
+  assert.equal(classifyModelRouting({ model: 'any/gpt-6.1-sol (Medium)', responseModel: 'any/gpt-6.1-sol' }).kind, 'matched');
+  assert.equal(classifyModelRouting({ model: 'k40-cc/claude-opus-5-5', responseModel: 'claude-opus-5-5-20261201' }).kind, 'variant');
+  assert.equal(classifyModelRouting({ model: 'any/gpt-6.1-sol (Medium)', responseModel: 'gemini-4-neon' }).kind, 'mismatch');
+  assert.equal(classifyModelRouting({ model: 'Gemini 4 Neon (XHigh)', responseModel: 'gemini-4-hydrogen' }).kind, 'mismatch');
+});
+
+test('frontend routing honors backend request pairing across Orchestrator model switches', () => {
+  const source = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8');
+  const match = source.match(/    function resolveRoutingInfo\([\s\S]*?\n    \}/);
+  assert.ok(match, 'routing resolver exists');
+  let calls = 0;
+  const resolve = vm.runInNewContext(`(${match[0].trim()})`, { __agyDashboard: { classifyModelRouting(request) { calls++; return classifyModelRouting(request); } } });
+  const currentModel = 'any/gpt-6.1-sol (Medium)';
+  assert.equal(resolve(currentModel, 'gemini-4-neon', 'matched', '').kind, 'matched');
+  const variant = resolve(currentModel, 'gemini-4-neon-a', 'variant', '-a');
+  assert.equal(variant.kind, 'variant'); assert.equal(variant.badge, '-a');
+  assert.equal(resolve(currentModel, 'gemini-4-neon', 'mismatch', '').kind, 'mismatch');
+  assert.equal(calls, 0, 'authoritative pairing must not be recalculated against the last model');
+  assert.equal(resolve(currentModel, 'gpt-6.1-sol').kind, 'matched');
+  assert.equal(resolve(currentModel, 'gemini-4-neon', 'unknown').kind, 'mismatch');
+  assert.equal(calls, 2);
+  assert.equal(resolve(currentModel, '', 'matched').kind, 'unknown');
+});
