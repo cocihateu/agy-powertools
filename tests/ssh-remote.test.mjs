@@ -312,7 +312,13 @@ test('createRemoteTelemetryBridge runs in-memory worker over child stdio, tolera
       cliBridge.search('homelab', { query: 'prompt' })
     ]);
     assert.equal(mergedDash.totalRequests, 2);
-    assert.deepEqual(new Set(mergedDash.requests.map(r => r.conversationId)), new Set(['remote-app-conv', 'remote-cli-conv']));
+    assert.deepEqual(Object.fromEntries(mergedDash.requests.map(r => [r.conversationId, r.source])), {
+      'remote-app-conv': 'app',
+      'remote-cli-conv': 'cli'
+    });
+    const desktopOnly = await cliBridge.dashboard('homelab', { includeCli: false });
+    assert.deepEqual(desktopOnly.requests.map(r => [r.conversationId, r.source]), [['remote-app-conv', 'app']]);
+    assert.equal((await cliBridge.dashboard('homelab')).totalRequests, 2);
     assert.equal(appOnlySearch.results.length, 1);
     assert.equal(appOnlySearch.results[0].conversationId, 'remote-app-conv');
   } finally {
@@ -368,6 +374,8 @@ test('startNativeIntegration routes SSH windows to remoteTelemetry, isolates dis
   try {
     stop = startNativeIntegration({
       portFile,
+      dataDir: join(dir, 'plugin-data'),
+      home: dir,
       onStatus: () => {},
       parseSessionData: (id, opts) => {
         localCalls.push({ id, opts });
@@ -517,6 +525,10 @@ test('startNativeIntegration routes SSH windows to remoteTelemetry, isolates dis
     assert.match(sshClient.replies.find(r => r.id === 6).payload.error, /SSH/);
 
     assert.deepEqual(remoteCalls.map(c => c.method), ['state', 'subagents', 'dashboard']);
+    assert.deepEqual(remoteCalls[2].params, { force: true, includeCli: true });
+    await sendRpc(sshClient, 7, { method: 'settings.set', settings: { includeCliUsage: false } });
+    await sendRpc(sshClient, 8, { method: 'dashboard' });
+    assert.deepEqual(remoteCalls[3].params, { force: false, includeCli: false });
 
     const health = await stop.health();
     assert.equal(health.healthy, true);
@@ -871,6 +883,7 @@ test('Issue #398: remote worker stabilizes streaming state knownRev, caches unch
   const appDataDir = join(dir, 'remote-appdata');
   mkdirSync(userDataDir, { recursive: true });
   seedConversationFixture(appDataDir, 'conv-stream', 'Long streaming conversation');
+  // Seed an old (30d ago) conversation and a recent (2h ago) conversation into SQLite for quotaRequests windowing
   const seedTimedConv = (id, epochSec) => {
     const logsDir = join(appDataDir, 'brain', id, '.system_generated', 'logs');
     mkdirSync(logsDir, { recursive: true });
@@ -955,6 +968,7 @@ test('Issue #398: remote worker stabilizes streaming state knownRev, caches unch
     assert.equal(r1.progress.status, 'running');
     assert.equal(r1.progress.phase, 'streaming');
 
+    // Advancing ONLY live.lastActivityAtMs across polls MUST hit unchanged:true with the exact same rev
     const r2 = await bridge.state('homelab', {
       conversationId: 'conv-stream',
       execution: { ...baseExec, live: { ...baseExec.live, lastActivityAtMs: t0 + 2000 } },
@@ -969,6 +983,7 @@ test('Issue #398: remote worker stabilizes streaming state knownRev, caches unch
     });
     assert.deepEqual(r3, { unchanged: true, rev: r1.rev });
 
+    // Toggling hasLastActivity (finite -> undefined) MUST invalidate rev
     const { lastActivityAtMs: _drop, ...liveNoAct } = baseExec.live;
     const rNoAct = await bridge.state('homelab', {
       conversationId: 'conv-stream',
@@ -978,6 +993,7 @@ test('Issue #398: remote worker stabilizes streaming state knownRev, caches unch
     assert.equal(rNoAct.unchanged, undefined);
     assert.notEqual(rNoAct.rev, r1.rev);
 
+    // Changing execution phase (streaming -> thinking) MUST invalidate rev
     const rThink = await bridge.state('homelab', {
       conversationId: 'conv-stream',
       execution: { ...baseExec, live: { ...baseExec.live, hasResponse: false, hasThinking: true } },
@@ -986,6 +1002,7 @@ test('Issue #398: remote worker stabilizes streaming state knownRev, caches unch
     assert.equal(rThink.unchanged, undefined);
     assert.equal(rThink.progress.phase, 'thinking');
 
+    // Modifying task.md on disk MUST invalidate the file-stamp stateCache
     writeFileSync(join(appDataDir, 'brain', 'conv-stream', 'task.md'), '- [x] Step 1\n- [ ] Step 2\n');
     const rDisk = await bridge.state('homelab', {
       conversationId: 'conv-stream',
@@ -996,6 +1013,7 @@ test('Issue #398: remote worker stabilizes streaming state knownRev, caches unch
     assert.equal(rDisk.progress.total, 2);
     assert.equal(rDisk.progress.completed, 1);
 
+    // quotaRequests filters old rows (> sinceMs), omits errors/days, and strips non-quota fields
     const sinceMs = Date.now() - 6 * 3600_000;
     const q1 = await bridge.quotaRequests('homelab', { force: true, sinceMs });
     assert.equal(q1.errors, undefined);
@@ -1010,6 +1028,7 @@ test('Issue #398: remote worker stabilizes streaming state knownRev, caches unch
     assert.equal(recentRow.inputTokens, 1000);
     assert.equal(recentRow.outputTokens, 250);
 
+    // Second quotaRequests call hits unchanged:true snapshot cache on bridge
     const q2 = await bridge.quotaRequests('homelab', { sinceMs });
     assert.deepEqual(q2.requests, q1.requests);
   } finally {
@@ -1047,6 +1066,7 @@ test('Issue #398: host anchors SSH silentSinceMs in local clock, keeps local/SSH
           phase: 'streaming',
           elapsedMs: 12000,
           phaseElapsedMs: 8000,
+          // Simulate remote clock +180s ahead (would falsely fire #297 stall without local clock anchoring!)
           silentMs: 180000,
           silentSinceMs: Date.now() - 180000
         }
@@ -1076,7 +1096,6 @@ test('Issue #398: host anchors SSH silentSinceMs in local clock, keeps local/SSH
       dataDir: join(dir, 'plugin-data'),
       home: dir,
       wsl: false,
-      parseSessionData,
       remoteTelemetry,
       onStatus: () => {},
       discover: async () => ['sampleNativeName'],
@@ -1168,9 +1187,10 @@ test('Issue #398: host anchors SSH silentSinceMs in local clock, keeps local/SSH
     const act1 = Date.now() - 1000;
     const sshExec1 = { status: 2, live: { hasResponse: true, hasThinking: false, waiting: false, lastActivityAtMs: act1 } };
     const sr1 = await rpc(sshClient, 1, { method: 'state', conversationId: 'ssh-conv', execution: sshExec1 });
-    assert.equal(sr1.progress.silentSinceMs, act1);
-    assert.ok(sr1.progress.silentMs < 5000);
+    assert.equal(sr1.progress.silentSinceMs, act1, 'must anchor silentSinceMs in local clock domain despite +180s remote skew');
+    assert.ok(sr1.progress.silentMs < 5000, 'silentMs must reflect local clock (<5s), not +180s skew');
 
+    // Second SSH poll with advancing lastActivityAtMs returns tiny unchanged:true without bumping stateRev
     const act2 = Date.now();
     const sr2 = await rpc(sshClient, 2, {
       method: 'state', conversationId: 'ssh-conv',
@@ -1179,6 +1199,7 @@ test('Issue #398: host anchors SSH silentSinceMs in local clock, keeps local/SSH
     });
     assert.deepEqual(sr2, { unchanged: true, conversationId: 'ssh-conv', stateRev: sr1.stateRev });
 
+    // A fresh window without knownRev sees the updated local silentSinceMs
     const srFresh = await rpc(sshClient, 3, {
       method: 'state', conversationId: 'ssh-conv',
       execution: { ...sshExec1, live: { ...sshExec1.live, lastActivityAtMs: act2 } }
@@ -1187,7 +1208,7 @@ test('Issue #398: host anchors SSH silentSinceMs in local clock, keeps local/SSH
 
     // Future bogus lastActivityAtMs must NOT overwrite silentSinceMs and mask #297 stall warnings
     const srBogus = await rpc(sshClient, 10, {
-      method: 'state', conversationId: 'ssh-conv',
+      method: 'state', conversationId: 'conv-ssh',
       execution: { ...sshExec1, live: { ...sshExec1.live, lastActivityAtMs: Date.now() + 60_000 } }
     });
     assert.notEqual(srBogus.progress.silentSinceMs, Date.now() + 60_000);
@@ -1213,7 +1234,7 @@ test('Issue #398: host anchors SSH silentSinceMs in local clock, keeps local/SSH
         buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.7, resetTimeMs: now + 3 * 3600_000 }]
       }]
     });
-    assert.equal(sshDashboardCalls, 0);
+    assert.equal(sshDashboardCalls, 0, 'quota.observe must not pull full dashboard when quotaRequests is available');
     assert.equal(sshQuotaCalls.length, 1);
     const fiveHExpected = now - 5 * 3600_000;
     assert.ok(sshQuotaCalls[0].sinceMs <= fiveHExpected && sshQuotaCalls[0].sinceMs >= now - 36 * 3600_000, `unexpected 5h sinceMs: ${now - sshQuotaCalls[0].sinceMs}ms ago`);

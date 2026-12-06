@@ -1810,14 +1810,17 @@ test('service_tier validation, model catalog discovery, and runCodexExec arg for
     additionalSpeedTiers: ['fast', 'priority', 'ultrafast\n', { id: 42 }]
   });
   assert.equal(normalized.defaultServiceTier, 'priority');
+  // When explicit serviceTiers is present, deprecated additionalSpeedTiers must NOT duplicate it (e.g. legacy 'fast' alias for 'priority')
   assert.deepEqual(normalized.supportedServiceTiers, [
     { serviceTier: 'priority', name: 'Fast', description: '2x speed / increased usage' }
   ]);
+  // Explicit empty serviceTiers: [] means the model supports no speed tiers (ignore deprecated additionalSpeedTiers)
   assert.deepEqual(normalizeCodexModelEntry({
     id: 'no-speed-model',
     serviceTiers: [],
     additionalSpeedTiers: ['fast']
   }).supportedServiceTiers, []);
+  // Legacy Codex CLI payloads without serviceTiers still fall back to additionalSpeedTiers
   assert.deepEqual(normalizeCodexModelEntry({
     id: 'legacy-codex-model',
     additionalSpeedTiers: ['fast', 'ultrafast', 'bad\n', { id: 42 }]

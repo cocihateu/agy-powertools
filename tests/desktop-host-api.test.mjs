@@ -82,10 +82,12 @@ test('startDesktopHost enables opt-in autoAllow while keeping host-managed restr
   const afterReset = runtime.settings.reset();
   assert.equal(afterReset.autoAllow, false);
   assert.equal(afterReset.autoCheckUpdates, false);
-  assert.equal(afterReset.updateChannel, 'stable');
+  assert.equal(afterReset.updateChannel, 'beta');
+  assert.equal(runtime.settings.peek().updateChannel, 'beta');
+  assert.equal(runtime.settings.peek().autoCheckUpdates, false);
 
   assert.throws(
-    () => runtime.settings.set({ updateChannel: 'beta' }),
+    () => runtime.settings.set({ updateChannel: 'stable' }),
     /updateChannel is managed by the host/
   );
   const restored = runtime.settings.set({ syncEnabled: true, externalSubagents: true });
@@ -1240,7 +1242,7 @@ test('startDesktopHost advertises account capability and unlocks upstream accoun
   for (const key of ['autoCheckUpdates', 'autoInstallUpdates', 'macAutoRelaunch']) {
     assert.throws(() => runtime.settings.set({ [key]: true }), new RegExp(`${key} is managed by the host`));
   }
-  assert.throws(() => runtime.settings.set({ updateChannel: 'beta' }), /updateChannel is managed by the host/);
+  assert.throws(() => runtime.settings.set({ updateChannel: 'stable' }), /updateChannel is managed by the host/);
   const persisted = JSON.parse(readFileSync(join(dataDir, 'settings.json'), 'utf8'));
   assert.equal(persisted.multiAccount, true);
   assert.equal(persisted.accountSwitcher, true);
@@ -1466,5 +1468,218 @@ test('host external agents forward isolated dataDir and real user home through A
   assert.equal((await textService.ask({ target: 'p::m', prompt: 'Text' })).ok, true);
   assert.equal(textRequest.dataDir, dataDir); assert.equal(textRequest.home, home); assert.equal(textRequest.env, env);
   const nativeSourceCode = readFileSync(new URL('../lib/native-host.mjs', import.meta.url), 'utf8');
-  assert.ok(nativeSourceCode.includes('createExternalAgentService({ dataDir, home: resolvedUserHome, env, providerStore: aiProviders })'));
+  assert.ok(nativeSourceCode.includes('createExternalAgentService({ dataDir, home: resolvedUserHome, env, pluginsDir, providerStore: aiProviders })'));
+});
+
+
+test('host accounts note metadata sanitizes text, validates inputs, and preserves host ownership', async t => {
+  const f = hostAccountsFixture(t);
+  const first = await f.store.listAsync();
+  const id = first.accounts[0].id;
+  const calls = structuredClone(f.calls);
+  const listing = structuredClone(f.listing);
+  const before = JSON.parse(readFileSync(join(f.directory, 'accounts.json'), 'utf8'));
+  const result = f.store.setAccountNote(`  ${id}  `, '  Work\n\t account\u0000 notes  ');
+  assert.equal(result.ok, true);
+  assert.equal(result.account.note, 'Work account notes');
+  assert.equal(result.accounts.find(a => a.id === id).note, result.account.note);
+  result.account.note = 'detached';
+  assert.equal(f.store.list().accounts[0].note, 'Work account notes');
+  assert.equal(f.store.setAccountNote(id, '😀'.repeat(250)).account.note, '😀'.repeat(80));
+  assert.equal(f.store.setAccountNote(id, null).account.note, '');
+  assert.equal(f.store.setAccountNote(id).account.note, '');
+  for (const invalid of [null, undefined, '', '   ', 42, {}]) {
+    assert.throws(() => f.store.setAccountNote(invalid, 'note'), /账号 ID 无效/);
+  }
+  for (const invalid of [42, {}, [], false]) {
+    assert.throws(() => f.store.setAccountNote(id, invalid), /备注格式无效/);
+  }
+  assert.throws(() => f.store.setAccountNote('unknown', 'note'), /账号不存在/);
+  const after = JSON.parse(readFileSync(join(f.directory, 'accounts.json'), 'utf8'));
+  const withoutNote = state => ({ ...state, accounts: state.accounts.map(({ note, ...account }) => account) });
+  assert.deepEqual(withoutNote(after), withoutNote(before));
+  assert.deepEqual(f.calls, calls);
+  assert.deepEqual(f.listing, listing);
+});
+
+test('host accounts sync metadata exports only normalized email hashes and sanitized portable fields', async t => {
+  const f = hostAccountsFixture(t);
+  await f.store.listAsync();
+  const file = join(f.directory, 'accounts.json');
+  const raw = JSON.parse(readFileSync(file, 'utf8'));
+  Object.assign(raw.accounts[0], {
+    email: '  ONE@Example.COM  ', alias: '  Personal  ', note: '  Work\nnotes\u0000  ',
+    group: `  ${'g'.repeat(90)}  `,
+    tags: [' team ', 'team', '', null, 123, 't'.repeat(90), ...Array.from({ length: 40 }, (_, i) => `tag-${i}`)],
+    credentialOwner: 'host-only', refreshToken: 'never-export'
+  });
+  writeFileSync(file, JSON.stringify(raw));
+  const bytes = readFileSync(file, 'utf8');
+  const result = f.store.readSyncMetadata();
+  assert.deepEqual(result[0], {
+    id: crypto.createHash('sha256').update('one@example.com').digest('hex'),
+    alias: 'Personal', note: 'Work notes', group: 'g'.repeat(80),
+    tags: ['team', 't'.repeat(80), ...Array.from({ length: 30 }, (_, i) => `tag-${i}`)]
+  });
+  assert.deepEqual(Object.keys(result[1]).sort(), ['alias', 'group', 'id', 'note', 'tags']);
+  assert.deepEqual(result[1], {
+    id: crypto.createHash('sha256').update('two@example.com').digest('hex'), alias: '', note: '', group: '', tags: []
+  });
+  assert.equal(JSON.stringify(result).includes('never-export'), false);
+  assert.equal(JSON.stringify(result).includes('host-only'), false);
+  assert.equal(JSON.stringify(result).includes('@'), false);
+  assert.equal(readFileSync(file, 'utf8'), bytes);
+  const visible = f.store.list().accounts[0];
+  assert.equal(visible.note, result[0].note);
+  assert.equal(visible.group, result[0].group);
+  assert.deepEqual(visible.tags, result[0].tags);
+});
+
+
+test('host accounts sync metadata imports matched fields and slots without changing credential or account state', async t => {
+  const f = hostAccountsFixture(t, [
+    { email: 'one@example.com', current: true },
+    { email: 'two@example.com', current: false },
+    { email: 'three@example.com', current: false }
+  ]);
+  await f.store.listAsync();
+  const file = join(f.directory, 'accounts.json');
+  const raw = JSON.parse(readFileSync(file, 'utf8'));
+  raw.recoverySlot = { id: raw.accounts[1].id, ownership: 'host-only' };
+  raw.pendingAlias = 'Pending';
+  raw.pendingSwitch = { targetId: raw.accounts[2].id, targetEmail: 'three@example.com', atMs: 99_999, manual: true, hostState: 'pending' };
+  raw.lastAutoSwitchAtMs = 98_765;
+  raw.credentialOwnership = { owner: 'desktop', immutable: true };
+  for (const [index, account] of raw.accounts.entries()) Object.assign(account, {
+    disabled: index === 1, hasCredential: true, onboardingAccepted: true, isGcpTos: false,
+    syncedAtMs: 10 + index, lastUsedAtMs: 20 + index,
+    needsRefresh: index === 2, refreshing: index === 1, refreshError: index === 2 ? 'host-refresh-error' : '',
+    alias: `Old-${index}`, note: `Note-${index}`, group: `Group-${index}`, tags: [`tag-${index}`],
+    credentialOwner: 'host', credentialState: { token: `opaque-${index}`, refreshHash: `hash-${index}` },
+    groups: [{ displayName: 'Quota', buckets: [{ bucketId: 'weekly', remainingFraction: 0.5, resetTimeMs: 12345 }] }]
+  });
+  const preview = { id: 'preview-extra', email: 'preview@example.com', source: 'preview', alias: 'Keep preview' };
+  const invalid = { id: 'invalid', email: 'not-an-email', alias: 'Keep invalid' };
+  raw.accounts.push(preview, invalid, null);
+  writeFileSync(file, JSON.stringify(raw));
+  const before = structuredClone(raw);
+  const hostListing = structuredClone(f.listing);
+  const hostCalls = structuredClone(f.calls);
+  const hash = email => crypto.createHash('sha256').update(email).digest('hex');
+  f.store.writeSyncMetadata([
+    { id: hash('three@example.com'), alias: `  ${'a'.repeat(50)}  `, note: '  Third\n note\u0000  ', group: 'g'.repeat(100), tags: [' team ', 'team', '', null, 't'.repeat(100), ...Array.from({ length: 40 }, (_, i) => `new-${i}`)],
+      email: 'hijacked@example.com', hasCredential: false, disabled: false, credentialOwner: 'importer' },
+    { id: hash('unknown@example.com'), alias: 'Unknown', note: {}, group: 'Ignored', tags: [] },
+    { id: hash('one@example.com'), alias: ' First ', note: null, group: ' Work ', tags: ['one', 'one'] },
+    { id: hash('preview@example.com'), alias: 'Changed preview', note: '', group: '', tags: [] },
+    { id: raw.accounts[1].id, alias: 'Raw local id must not match', note: '', group: '', tags: [] }
+  ]);
+  const after = JSON.parse(readFileSync(file, 'utf8'));
+  const expected = structuredClone(before);
+  expected.accounts[0] = { ...before.accounts[2], alias: 'a'.repeat(40), note: 'Third note', group: 'g'.repeat(80),
+    tags: ['team', 't'.repeat(80), ...Array.from({ length: 30 }, (_, i) => `new-${i}`)] };
+  expected.accounts[2] = { ...before.accounts[0], alias: 'First', note: '', group: 'Work', tags: ['one'] };
+  assert.deepEqual(after, expected);
+  assert.deepEqual(f.listing, hostListing);
+  assert.deepEqual(f.calls, hostCalls);
+  assert.deepEqual(f.store.readSyncMetadata().map(a => a.id), [hash('three@example.com'), hash('two@example.com'), hash('one@example.com')]);
+  const savedBytes = readFileSync(file, 'utf8');
+  f.store.writeSyncMetadata();
+  f.store.writeSyncMetadata([{ id: hash('missing@example.com'), note: {} }]);
+  assert.equal(readFileSync(file, 'utf8'), savedBytes);
+});
+
+test('host accounts sync metadata handles absent and invalid stores without silently replacing state', t => {
+  const f = hostAccountsFixture(t);
+  const file = join(f.directory, 'accounts.json');
+  assert.deepEqual(f.store.readSyncMetadata(), []);
+  f.store.writeSyncMetadata();
+  assert.equal(existsSync(file), false);
+  writeFileSync(file, JSON.stringify({ accounts: {}, credentialOwnership: 'preserve' }));
+  const invalid = readFileSync(file, 'utf8');
+  assert.throws(() => f.store.readSyncMetadata(), /Invalid account store/);
+  assert.throws(() => f.store.writeSyncMetadata(), /Invalid account store/);
+  assert.equal(readFileSync(file, 'utf8'), invalid);
+});
+
+
+test('host enhancer and companion mods use explicit userHome, dataDir and pluginsDir', async t => {
+  const { runInNewContext } = await import('node:vm');
+  const root = mkdtempSync(join(tmpdir(), 'agy-host-enhancer-isolation-'));
+  const dataDir = join(root, 'data'), userHome = join(root, 'user'), home = join(root, 'maintenance');
+  const pluginsDir = join(root, 'profile', 'gemini', 'config', 'plugins');
+  const modId = 'agy-powertools-mods-host-isolation';
+  mkdirSync(join(pluginsDir, modId), { recursive: true }); mkdirSync(dataDir, { recursive: true });
+  writeFileSync(join(pluginsDir, modId, 'plugin.json'), JSON.stringify({ name: modId, version: '1.0.0', description: 'Host isolation fixture' }));
+  const portFile = join(root, 'DevToolsActivePort'); writeFileSync(portFile, '54999');
+  const origin = 'https://127.0.0.1:54999';
+  const target = { id: 'hub', type: 'page', url: origin, title: 'Antigravity', webSocketDebuggerUrl: 'ws://127.0.0.1:54999/hub' };
+  t.mock.method(globalThis, 'fetch', async () => ({ json: async () => [target] }));
+  let receive, enhancedOptions; const replies = new Map();
+  const provider = { id: 'p', protocol: 'openai', baseUrl: 'https://api.example.invalid/v1', apiKey: 'test' };
+  const runtime = startNativeIntegration({ dataDir, home, userHome, pluginsDir, portFile, env: {}, wsl: false,
+    settings: { get: () => ({ enabled: true, betaPromptEnhance: true, betaAiEnhanceModel: 'p::m' }) },
+    aiProvidersStore: { list: () => [provider], resolveModel: () => ({ ok: true, provider, protocol: provider.protocol, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: 'm' }) },
+    promptEnhancer: { enhance: async options => { enhancedOptions = options; return { ok: true, enhanced: 'Inspect the selected code and run focused tests.' }; } },
+    parseSessionData: () => ({}), onStatus() {}, discover: async () => [],
+    connect: async () => ({ socket: { addEventListener() {}, close() {} }, onEvent(fn) { receive = fn; },
+      async send(method, params = {}) {
+        if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } };
+        if (method === 'Runtime.enable') await receive({ method: 'Runtime.executionContextCreated', params: { context: { id: 1, origin, auxData: { isDefault: true, frameId: 'frame' } } } });
+        if (method === 'Runtime.evaluate' && params.expression.includes('const isHub=')) return { result: { value: { isHub: true, ua: 'Antigravity/2.38.0' } } };
+        if (method === 'Runtime.evaluate' && params.expression.startsWith('globalThis.__agyPowertoolsReceive?.(')) runInNewContext(params.expression, { __agyPowertoolsReceive: (id, value) => replies.set(id, value) });
+        return { result: { value: false } };
+      }
+    })
+  });
+  t.after(async () => { await runtime(); rmSync(root, { recursive: true, force: true }); });
+  await runtime.ready;
+  const rpc = async (id, method, extra = {}) => { await receive({ method: 'Runtime.bindingCalled', params: { name: '__agyPowertoolsHost', executionContextId: 1, payload: JSON.stringify({ id, method, ...extra }) } }); return replies.get(id); };
+  assert.equal((await rpc(1, 'beta.enhancePrompt', { draft: 'Inspect code' })).ok, true);
+  assert.equal(enhancedOptions.dataDir, dataDir); assert.equal(enhancedOptions.home, userHome);
+  const mods = await rpc(2, 'mods.list');
+  assert.ok(mods.mods.some(mod => mod.id === modId && mod.installed), JSON.stringify(mods));
+  const hostCode = readFileSync(new URL('../api/desktop-host.mjs', import.meta.url), 'utf8');
+  assert.ok(hostCode.includes("pluginsDir: path.join(path.dirname(appData), 'config', 'plugins')"));
+});
+
+test('host companion adapter discovery receives isolated pluginsDir and real user home', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-host-adapter-isolation-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dataDir = join(root, 'data'), home = join(root, 'user'), pluginsDir = join(root, 'profile', 'config', 'plugins');
+  mkdirSync(dataDir, { recursive: true });
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ enabled: true, externalSubagents: true, trustedCompanionAdapters: [] }));
+  let discovery;
+  const service = createExternalAgentService({ dataDir, home, pluginsDir, env: {},
+    discoverCompanionAdaptersFn: options => { discovery = options; return { adapters: [] }; },
+    listCodexModelsFn: async () => ({ available: false, models: [] }) });
+  await service.listWorkers({ includeCompanionCatalog: true });
+  assert.equal(discovery.home, home); assert.equal(discovery.pluginsDir, pluginsDir);
+});
+
+test('real host prompt enhancer honors isolated proxy settings and user-home global rules', async t => {
+  const { createPromptEnhancer } = await import('../lib/prompt-enhancer.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'agy-real-host-enhancer-'));
+  const dataDir = join(root, 'data'), home = join(root, 'user'), workspacePath = join(root, 'workspace');
+  for (const dir of [dataDir, join(home, '.gemini'), workspacePath]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(home, '.gemini', 'GEMINI.md'), 'HOST_USER_HOME_RULE: Preserve unrelated changes.');
+  let proxyRequests = 0;
+  const proxy = createServer((_req, res) => { proxyRequests++; res.writeHead(502).end(); });
+  proxy.on('connect', (_req, socket) => { proxyRequests++; socket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'); });
+  proxy.listen(0, '127.0.0.1'); await once(proxy, 'listening');
+  t.after(() => { proxy.closeAllConnections?.(); proxy.close(); rmSync(root, { recursive: true, force: true }); });
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ proxyEnabled: true, proxyUrl: `http://127.0.0.1:${proxy.address().port}` }));
+  const enhancer = createPromptEnhancer();
+  const options = { draft: 'Inspect the failing test', dataDir, home, env: {}, workspacePath, includeGlobalRules: true,
+    execFileFn: (_cmd, _args, _opts, cb) => cb(null, '', ''),
+    aiConfig: { provider: 'openai', baseUrl: 'https://api.example.invalid/v1', model: 'm', apiKey: 'test' } };
+  const failed = await enhancer.enhance(options);
+  assert.equal(failed.ok, false); assert.ok(proxyRequests > 0, 'isolated proxy must receive request without direct fallback');
+  let body;
+  const result = await enhancer.enhance({ ...options, fetcher: async (_url, init) => {
+    body = JSON.parse(init.body);
+    return new Response(JSON.stringify({ choices: [{ message: { content: 'Inspect the failing test, preserve unrelated changes, then run focused checks.' } }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+  } });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.match(JSON.stringify(body), /HOST_USER_HOME_RULE/);
 });

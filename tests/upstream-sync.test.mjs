@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {selectUpstreamVersion,resolveUpstreamVersions} from '../scripts/resolve-upstream-versions.mjs';
 const json=value=>JSON.stringify(value,null,2)+'\n';
@@ -38,4 +39,21 @@ test('source conflict stops automatic resolution before changing even a version 
  git('switch','upstream');fs.writeFileSync(file,json({...base,version:'1.0.1'}));fs.writeFileSync(path.join(folder,'code.txt'),'upstream\n');git('add','.');git('commit','-m','upstream');git('switch','main');assert.throws(()=>git('merge','--no-commit','upstream'));
  const before=fs.readFileSync(file,'utf8');assert.throws(()=>resolveUpstreamVersions(folder),/manual/);assert.equal(fs.readFileSync(file,'utf8'),before);assert.match(git('diff','--name-only','--diff-filter=U'),/code.txt/);
  git('merge','--abort');assert.equal(fs.readFileSync(path.join(folder,'code.txt'),'utf8'),'fork\n');
+});
+
+
+test('sync workflow tracks full upstream beta and retains safe conflict review', () => {
+ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+ const workflow = fs.readFileSync(path.join(root, '.github/workflows/sync-upstream.yml'), 'utf8');
+ assert.match(workflow, /git fetch upstream beta/);
+ assert.match(workflow, /git merge --no-commit --no-ff upstream\/beta/);
+ assert.doesNotMatch(workflow, /git (?:fetch upstream main|merge[^\n]*upstream\/main)/);
+ assert.match(workflow, /git merge --abort/);
+});
+
+test('beta source versions resolve without removing upstream prerelease metadata', () => {
+ const base={name:'agy-powertools',version:'2.20.0-beta.19'};
+ const ours={...base,version:'2.20.0-beta.19.fork-native.1'};
+ const theirs={...base,version:'2.20.0-beta.20',description:'new upstream beta'};
+ assert.deepEqual(JSON.parse(selectUpstreamVersion('package.json',json(base),json(ours),json(theirs))),theirs);
 });

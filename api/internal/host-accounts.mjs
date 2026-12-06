@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { atomicWriteJson } from '../../lib/atomic-fs.mjs';
 import { rankAutoSwitchCandidates } from '../../lib/account-helpers.mjs';
+import { sanitizeAccountNote } from '../../lib/accounts.mjs';
+import { readWebdavLocalFile } from '../../lib/webdav-local.mjs';
 
 const SETTLE_MS = 20_000;
 const AUTO_SWITCH_COOLDOWN_MS = 120_000;
@@ -32,6 +34,9 @@ function groups(value) {
 function metadata(value) {
   return {
     id: text(value.id), email: emailOf(value.email), name: text(value.name), alias: text(value.alias, 40),
+    ...(typeof value.note === 'string' ? { note: sanitizeAccountNote(value.note) } : {}),
+    ...(typeof value.group === 'string' ? { group: text(value.group, 80) } : {}),
+    ...(Array.isArray(value.tags) ? { tags: [...new Set(value.tags.map(tag => text(tag, 80)).filter(Boolean))].slice(0, 32) } : {}),
     avatarUrl: avatar(value.avatarUrl),
     tier: { id: text(value.tier?.id), name: text(value.tier?.name) }, groups: groups(value.groups),
     ...(Array.isArray(value.availableModels) ? { availableModels: [...new Set(value.availableModels.map(m => text(m, 80)).filter(Boolean))].slice(0, 64) } : {}),
@@ -42,6 +47,18 @@ function metadata(value) {
     ...(typeof value.needsRefresh === 'boolean' ? { needsRefresh: value.needsRefresh } : {}),
     ...(typeof value.refreshing === 'boolean' ? { refreshing: value.refreshing } : {}),
     ...(typeof value.refreshError === 'string' ? { refreshError: text(value.refreshError) } : {})
+  };
+}
+
+function syncMetadata(account) {
+  const email = emailOf(account?.email);
+  if (!validEmail(email) || typeof account.id !== 'string' || account.source === 'preview' || account.id.startsWith('preview-')) return null;
+  return {
+    id: createHash('sha256').update(email).digest('hex'),
+    alias: text(account.alias, 40),
+    note: typeof account.note === 'string' ? sanitizeAccountNote(account.note) : '',
+    group: text(account.group, 80),
+    tags: Array.isArray(account.tags) ? [...new Set(account.tags.map(tag => text(tag, 80)).filter(Boolean))].slice(0, 32) : []
   };
 }
 
@@ -72,6 +89,12 @@ export function createHostAccountsStore(directory, { hostAccounts, now = () => D
         ? { targetId: pending.targetId, targetEmail: emailOf(pending.targetEmail), atMs: pending.atMs, manual: pending.manual === true } : null,
       lastAutoSwitchAtMs: Number.isFinite(raw?.lastAutoSwitchAtMs) ? raw.lastAutoSwitchAtMs : 0
     };
+  }
+  function readMetadataState() {
+    const bytes = readWebdavLocalFile(file, 8 * 1024 * 1024);
+    const state = bytes ? JSON.parse(bytes.toString('utf8')) : { accounts: [] };
+    if (!Array.isArray(state?.accounts)) throw new Error('Invalid account store');
+    return state;
   }
   const save = state => atomicWriteJson(file, state, { mode: 0o600 });
   function response(state, extra = {}) {
@@ -133,6 +156,34 @@ export function createHostAccountsStore(directory, { hostAccounts, now = () => D
     return capability.supported && account?.hasCredential && !account.disabled ? clone(account) : null;
   }
   const store = {
+    readSyncMetadata() {
+      return readMetadataState().accounts.map(syncMetadata).filter(Boolean);
+    },
+    writeSyncMetadata(entries = []) {
+      const state = readMetadataState();
+      const byId = new Map(entries.map((entry, order) => [entry?.id, { entry, order }]));
+      const slots = [], matched = [];
+      for (const [index, account] of state.accounts.entries()) {
+        const current = syncMetadata(account);
+        const match = current && byId.get(current.id);
+        if (!match) continue;
+        const incoming = {
+          alias: text(match.entry.alias, 40),
+          note: sanitizeAccountNote(match.entry.note),
+          group: text(match.entry.group, 80),
+          tags: Array.isArray(match.entry.tags) ? [...new Set(match.entry.tags.map(tag => text(tag, 80)).filter(Boolean))].slice(0, 32) : []
+        };
+        const patch = Object.fromEntries(['alias', 'note', 'group', 'tags'].filter(key =>
+          JSON.stringify(current[key]) !== JSON.stringify(incoming[key])
+        ).map(key => [key, incoming[key]]));
+        slots.push(index);
+        matched.push({ account: { ...account, ...patch }, order: match.order });
+      }
+      if (!slots.length) return;
+      matched.sort((a, b) => a.order - b.order);
+      slots.forEach((slot, index) => { state.accounts[slot] = matched[index].account; });
+      save(state);
+    },
     list: () => response(load()),
     async listAsync() { return response(await readHost()); },
     count: () => load().accounts.length,
@@ -246,6 +297,13 @@ export function createHostAccountsStore(directory, { hostAccounts, now = () => D
     },
     renameAccount(accountId, alias = '') {
       const state = load(); const target = targetOf(state, accountId); target.alias = text(alias, 40); save(state);
+      return response(state, { ok: true, account: target });
+    },
+    setAccountNote(accountId, note = '') {
+      if (typeof accountId !== 'string' || !accountId.trim()) throw new Error('账号 ID 无效');
+      if (note != null && typeof note !== 'string') throw new Error('备注格式无效');
+      const state = load(); const target = targetOf(state, accountId.trim());
+      target.note = sanitizeAccountNote(note); save(state);
       return response(state, { ok: true, account: target });
     },
     setDisabled(accountId, disabled) {

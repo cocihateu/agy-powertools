@@ -35,7 +35,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Merge upstream into main
+      - name: Merge upstream beta into main
         working-directory: agy-powertools
         shell: bash
         run: |
@@ -43,8 +43,8 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git remote add upstream https://github.com/WhiteBr1ck/agy-powertools.git
-          git fetch upstream main
-          if ! git merge --no-commit --no-ff upstream/main; then
+          git fetch upstream beta
+          if ! git merge --no-commit --no-ff upstream/beta; then
             if ! node scripts/resolve-upstream-versions.mjs; then
               echo '### Source conflicts require manual review — main was left untouched' >> "$GITHUB_STEP_SUMMARY"
               git diff --name-only --diff-filter=U >> "$GITHUB_STEP_SUMMARY"
@@ -53,7 +53,7 @@ jobs:
             fi
           fi
           if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
-            git commit -m 'chore: merge upstream while preserving Native Provider API'
+            git commit -m 'chore: merge upstream beta while preserving Native Provider API'
           fi
       - name: Test merged candidate
         shell: bash

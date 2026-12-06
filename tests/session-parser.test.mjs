@@ -44,6 +44,145 @@ const rates = [
 ];
 const closeTo = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-10, `${actual} != ${expected}`);
 
+test('incremental transcript reads recover split UTF-8, short reads and truncation', t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-jsonl-delta-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const logs = join(root, 'brain', 'delta', '.system_generated', 'logs');
+  mkdirSync(logs, { recursive: true });
+  const transcript = join(logs, 'transcript.jsonl');
+  const parse = () => parseSessionData('delta', { appDataDir: root, includeSessions: false });
+  const line = (step_index, content) => Buffer.from(JSON.stringify({ step_index, type: 'USER_INPUT', content }));
+  const first = Buffer.concat([line(0, '首轮提问'), Buffer.from('\n')]);
+  const second = line(1, '第二轮提问');
+  const boundary = second.indexOf('第') + 1;
+  writeFileSync(transcript, Buffer.concat([first, second.subarray(0, boundary)]));
+  assert.deepEqual(parse().turns.map(t => t.promptTitle), ['首轮提问']);
+
+  appendFileSync(transcript, second.subarray(boundary));
+  assert.deepEqual(parse().turns.map(t => t.promptTitle), ['首轮提问', '第二轮提问']);
+
+  appendFileSync(transcript, Buffer.concat([Buffer.from('\n'), line(2, '第三轮提问')]));
+  const actualRead = fs.readSync;
+  let shortReads = 0;
+  const mock = t.mock.method(fs, 'readSync', (fd, buffer, offset, length, position) => {
+    if (position === first.length && shortReads++ === 0) return 0;
+    return actualRead(fd, buffer, offset, length, position);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(parse().turns.map(t => t.promptTitle), ['首轮提问', '第二轮提问', '第三轮提问']);
+    assert.equal(shortReads, 1);
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+
+  writeFileSync(transcript, line(0, '改写后的会话'));
+  assert.deepEqual(parse().turns.map(t => t.promptTitle), ['改写后的会话']);
+});
+
+test('conversation titles scan the 64 KiB head and fall back when the first user line crosses it', t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-jsonl-title-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const write = (id, records) => {
+    const logs = join(root, 'brain', id, '.system_generated', 'logs');
+    mkdirSync(logs, { recursive: true });
+    writeFileSync(join(logs, 'transcript.jsonl'), records.map(record => JSON.stringify(record)).join('\n'));
+  };
+  const filler = { type: 'GENERIC', content: 'x'.repeat(64 * 1024) };
+  write('head', [{ type: 'USER_INPUT', content: '<USER_REQUEST>首行标题\n正文</USER_REQUEST>' }, filler]);
+  write('crossing', [filler, { type: 'USER_INPUT', content: '后面的标题' }]);
+  const actualRead = fs.readFileSync;
+  let fullReads = 0;
+  const mock = t.mock.method(fs, 'readFileSync', (path, ...args) => {
+    if (typeof path === 'number') fullReads++;
+    return actualRead(path, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    const titles = Object.fromEntries(listRecentConversations({ appDataDir: root }).map(s => [s.conversationId, s.title]));
+    assert.deepEqual(titles, { head: '首行标题', crossing: '后面的标题' });
+    assert.equal(fullReads, 1);
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('incremental transcript cache evicts by both entry count and total file bytes', t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-jsonl-budget-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const seed = (id, padding = 0) => {
+    const logs = join(root, 'brain', id, '.system_generated', 'logs');
+    mkdirSync(logs, { recursive: true });
+    writeFileSync(join(logs, 'transcript.jsonl'), `${' '.repeat(padding)}{"step_index":0,"type":"USER_INPUT","content":"Check cache"}\n`);
+  };
+  const actualRead = fs.readFileSync;
+  let fullReads = 0;
+  const mock = t.mock.method(fs, 'readFileSync', (path, ...args) => {
+    if (typeof path === 'number') fullReads++;
+    return actualRead(path, ...args);
+  });
+  const parse = id => assert.equal(parseSessionData(id, { appDataDir: root, includeSessions: false }).telemetry.stepCount, 1);
+  syncBuiltinESMExports();
+  try {
+    for (let i = 0; i <= 16; i++) {
+      seed(String(i));
+      parse(String(i));
+    }
+    assert.equal(fullReads, 17);
+    parse('16');
+    assert.equal(fullReads, 17);
+    parse('0');
+    assert.equal(fullReads, 18);
+
+    seed('large-first', 9 * 1024 * 1024);
+    seed('large-second', 9 * 1024 * 1024);
+    parse('large-first');
+    parse('large-first');
+    parse('large-second');
+    assert.equal(fullReads, 20);
+    parse('large-first');
+    assert.equal(fullReads, 21);
+
+    seed('oversized', 16 * 1024 * 1024);
+    parse('oversized');
+    parse('oversized');
+    assert.equal(fullReads, 23);
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('session TTFT counts buffered samples and excludes them from genuine percentiles', t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-session-ttft-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const logs = join(root, 'brain', 'ttft', '.system_generated', 'logs');
+  mkdirSync(logs, { recursive: true });
+  mkdirSync(join(root, 'conversations'));
+  writeFileSync(join(logs, 'transcript.jsonl'), '{"step_index":0,"type":"USER_INPUT","content":"Measure latency"}\n');
+  const db = new DatabaseSync(join(root, 'conversations', 'ttft.db'));
+  try {
+    db.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB);');
+    const insert = db.prepare('INSERT INTO gen_metadata VALUES (?, ?)');
+    const duration = (secs, nanos = 0) => pack(uint(1, secs), uint(2, nanos));
+    const add = (idx, output, ttft, stream) => insert.run(idx, pack(field(1, pack(
+      field(4, uint(3, output)), field(11, ttft), field(12, stream), field(21, neon)
+    )), uint(2, idx)));
+    add(1, 200, duration(1), duration(2));
+    add(2, 300, duration(3), duration(4));
+    add(3, 1707, duration(18), duration(0, 800_000_000));
+    add(4, 200, duration(0), duration(3));
+  } finally {
+    db.close();
+  }
+  const { telemetry } = parseSessionData('ttft', { appDataDir: root, includeSessions: false });
+  assert.deepEqual([
+    telemetry.avgTtftMs, telemetry.p50TtftMs, telemetry.p90TtftMs, telemetry.lastTtftMs, telemetry.bufferedTtftCount
+  ], [2000, 2000, 2800, 3000, 1]);
+});
+
 test('database parse cache keeps 128 entries and evicts the least recently used DB', t => {
   const appDataDir = mkdtempSync(join(tmpdir(), 'agy-db-lru-'));
   t.after(() => rmSync(appDataDir, { recursive: true, force: true }));
@@ -620,6 +759,7 @@ test('Issue #282: formatConversationMarkdown and exportConversationMarkdown hand
   assert.ok(legacy.markdownTranscript.includes('# 会话上下文'));
 });
 
+
 test('Markdown export falls back to a full transcript when the compact file is missing or corrupt', t => {
   const root = mkdtempSync(join(tmpdir(), 'agy-export-full-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -679,6 +819,7 @@ test('Markdown export refuses transcript symlinks and rejects growth past the re
   }
 });
 
+
 test('SQLite step timings and established capacity fill missing remote generation metadata', t => {
   const parsed = fixture(t, [[0, 'USER_INPUT', 'prompt'], [1, 'PLANNER_RESPONSE', 'first'], [2, 'PLANNER_RESPONSE', 'second']],
     ({ contextGen, stepTiming }) => {
@@ -731,4 +872,115 @@ test('intent transcript tail supersedes stale virtualized turns and falls back s
   const linkedRoot = join(root, 'linked-root');
   symlinkSync(root, linkedRoot, process.platform === 'win32' ? 'junction' : 'dir');
   assert.deepEqual((await resolveIntentTurns('intent', dom, linkedRoot)).at(-1), { user: 'Newest prompt', assistant: '', stepIndex: 5 });
+});
+
+test('intent context prefers matching transcript reply after tool transitions or truncation', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-intent-tool-response-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const logs = join(root, 'brain', 'intent', '.system_generated', 'logs');
+  mkdirSync(logs, { recursive: true });
+  const user = 'Check the build';
+  const assistant = 'The build passed. The complete output is in the logs. All checks are green.';
+  const created_at = '2026-06-01T20:47:34Z';
+  const transcript = [{ user, assistant, stepIndex: 7, latestTurnAt: Date.parse(created_at) }];
+  const steps = [
+    { step_index: 7, type: 'USER_INPUT', content: user },
+    { step_index: 8, type: 'TOOL_CALL', content: 'Read build logs' },
+    { step_index: 9, type: 'PLANNER_RESPONSE', content: assistant, created_at }
+  ];
+  const path = join(logs, 'transcript.jsonl');
+  writeFileSync(path, steps.map(step => JSON.stringify(step)).join('\n'));
+
+  for (const dom of [
+    { user, assistant: 'I will read the build logs first.\n\n' + assistant },
+    { user, assistant: 'The build passed.\n...\nAll checks are green.' },
+    { user, assistant: 'I will read the build logs first.\n\n' + assistant, stepIndex: 7 },
+    { user, assistant: 'The build passed.\n...\nAll checks are green.', stepIndex: 7 }
+  ]) {
+    assert.deepEqual(await resolveIntentTurns('intent', [dom], root), transcript, dom.assistant);
+  }
+  for (const dom of [
+    { user, assistant: 'A different state.\n...\nAll checks are green.' },
+    { user, assistant: 'A different state.\n...\nAll checks are green.', stepIndex: 7 },
+    { user: 'A different question', assistant },
+    { user, assistant, stepIndex: 10 }
+  ]) {
+    const turns = [dom];
+    assert.equal(await resolveIntentTurns('intent', turns, root), turns);
+  }
+});
+
+test('intent context keeps newer DOM reply when same indexed log turn is incomplete and prefers full log when further ahead', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-intent-half-turn-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const logs = join(root, 'brain', 'intent', '.system_generated', 'logs');
+  mkdirSync(logs, { recursive: true });
+  const steps = [
+    { step_index: 7, type: 'USER_INPUT', content: 'Check the tests' },
+    { step_index: 8, type: 'PLANNER_RESPONSE', content: 'Checking the tests.' }
+  ];
+  writeFileSync(join(logs, 'transcript.jsonl'), steps.map(step => JSON.stringify(step)).join('\n'));
+  for (const assistant of ['The tests passed.', 'Checking the tests.\nThe tests passed.']) {
+    const dom = [{ user: 'Check the tests', assistant, stepIndex: 7 }];
+    assert.strictEqual(await resolveIntentTurns('intent', dom, root), dom);
+  }
+
+  writeFileSync(join(logs, 'transcript_full.jsonl'), [...steps,
+    { step_index: 10, type: 'PLANNER_RESPONSE', content: 'Passed.' }
+  ].map(step => JSON.stringify(step)).join('\n'));
+  const expected = [{ user: 'Check the tests', assistant: 'Checking the tests.\nPassed.', stepIndex: 7 }];
+  assert.deepEqual(await resolveIntentTurns('intent', [{ user: 'Check the tests', assistant: 'Checking the tests.', stepIndex: 7 }], root), expected);
+});
+
+test('intent context checks adjacent history for repeated short unindexed replies', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-intent-branch-history-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const logs = join(root, 'brain', 'intent', '.system_generated', 'logs');
+  mkdirSync(logs, { recursive: true });
+  const path = join(logs, 'transcript.jsonl');
+  const earlier = { user: 'Run on the staging branch', assistant: 'Selected staging. password=fixture-value', stepIndex: 7 };
+  const latest = { user: 'Again?', assistant: 'Done.', stepIndex: 9 };
+  const writeTurns = turns => writeFileSync(path, turns.flatMap(({ user, assistant, stepIndex }) => [
+    { step_index: stepIndex, type: 'USER_INPUT', content: user },
+    { step_index: stepIndex + 1, type: 'PLANNER_RESPONSE', content: assistant }
+  ]).map(step => JSON.stringify(step)).join('\n'));
+  const domLatest = { user: latest.user, assistant: latest.assistant };
+  const matchingHistory = [{ user: earlier.user, assistant: 'Selected staging. password=[REDACTED]' }, domLatest];
+  const newBranch = [{ user: 'Run on the feature branch', assistant: 'Selected feature.' }, domLatest];
+
+  writeTurns([earlier, latest]);
+  assert.strictEqual(await resolveIntentTurns('intent', newBranch, root), newBranch);
+  assert.deepEqual(await resolveIntentTurns('intent', matchingHistory, root), [earlier, latest]);
+});
+
+test('Issue #389: completed blocking notify_user turns resolve to complete on disk while non-blocking notify_user stays running', t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-notify-complete-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const write = (id, steps) => {
+    const logs = join(root, 'brain', id, '.system_generated', 'logs');
+    mkdirSync(logs, { recursive: true });
+    writeFileSync(join(logs, 'transcript.jsonl'), steps.map(s => JSON.stringify(s)).join('\n'));
+    return parseSessionData(id, { appDataDir: root, includeSessions: false });
+  };
+
+  const blocked = write('notify-done', [
+    { step_index: 0, type: 'USER_INPUT', content: 'Review my plan' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', content: '', tool_calls: [{ name: 'notify_user', args: { BlockedOnUser: true, Message: 'Please review.' } }] },
+    { step_index: 2, type: 'GENERIC', content: 'Created At: 2026-06-01T10:00:00Z\nCompleted At: 2026-06-01T10:00:01Z\nDelivered' }
+  ]);
+  assert.equal(blocked.turns.at(-1).status, 'complete');
+
+  const prefixed = write('notify-prefixed', [
+    { step_index: 0, type: 'USER_INPUT', content: 'Status?' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', content: '', tool_calls: [{ name: 'default_api:notify_user', args: { Message: 'All done.' } }] },
+    { step_index: 2, type: 'GENERIC', content: 'Delivered' }
+  ]);
+  assert.equal(prefixed.turns.at(-1).status, 'complete');
+
+  const nonBlocking = write('notify-nonblocking', [
+    { step_index: 0, type: 'USER_INPUT', content: 'Keep working' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', content: '', tool_calls: [{ name: 'notify_user', args: { BlockedOnUser: false, Message: 'Checkpoint reached.' } }] },
+    { step_index: 2, type: 'GENERIC', content: 'Delivered' }
+  ]);
+  assert.equal(nonBlocking.turns.at(-1).status, 'running');
 });

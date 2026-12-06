@@ -69,8 +69,8 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --tags --force origin
-          base_ver=$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version.replace(/[-+].*$/, '')")
-          max_num=$(git tag -l "v${base_ver}-native.*" | sed -E "s/^v.*-native\.([0-9]+)$/\1/" | awk 'BEGIN{m=0} /^[0-9]+$/ && $1>m{m=$1} END{print m}')
+          tag_prefix=$(node scripts/stamp-native-release.mjs --tag-prefix)
+          max_num=$(git tag -l "v${tag_prefix}-native.*" | sed -E "s/^v.*-native\.([0-9]+)$/\1/" | awk 'BEGIN{m=0} /^[0-9]+$/ && $1>m{m=$1} END{print m}')
           next_num=$((max_num + 1))
           version=$(node scripts/stamp-native-release.mjs "$next_num")
           echo "version=$version" >> "$GITHUB_OUTPUT"

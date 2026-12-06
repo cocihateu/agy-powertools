@@ -1,18 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { renameSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
+import { renameSync, appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { CDP_REPLY_CHUNK_CHARS, pricedSession, sendHostReply, startNativeIntegration } from '../lib/native-host.mjs';
 
+import { DEFAULT_SETTINGS } from '../lib/settings.mjs';
+
 const origin = 'https://127.0.0.1:54999';
 const fileMethods = ['open', 'openWithList', 'openWith', 'reveal', 'copy', 'path', 'attach'];
 const pasteBinding = '__agyPowertoolsPasteHost';
 const pasteMethod = 'file.savePastedText';
 
-async function startHost(t, { evaluateProbe, evaluate, platform = process.platform, env = {}, settings = {}, options = {} }) {
+async function startHost(t, { evaluateProbe, evaluate, platform = process.platform, env = {}, settings = {}, translator, options = {} }) {
   const dataDir = mkdtempSync(join(tmpdir(), 'agy-host-security-'));
   const portFile = join(dataDir, 'DevToolsActivePort');
   const localFile = join(dataDir, 'Downloads sample.png');
@@ -41,6 +44,7 @@ async function startHost(t, { evaluateProbe, evaluate, platform = process.platfo
   const host = startNativeIntegration({
     dataDir, portFile, platform, env, wsl: false,
     settings: { get: () => ({ enabled: true, fileContextMenu: true, ...settings }) },
+    translator,
     parseSessionData: () => ({}),
     ...options,
     onStatus() {},
@@ -98,6 +102,28 @@ async function startHost(t, { evaluateProbe, evaluate, platform = process.platfo
     }
   };
 }
+
+test('Thinking RPC forwards the cache opt-out and native shutdown flushes the translator', async t => {
+  const options = [];
+  let flushes = 0;
+  const { rpc, host } = await startHost(t, {
+    evaluateProbe: () => ({ result: { value: { isHub: true } } }),
+    settings: { betaThinkingTranslate: true },
+    translator: {
+      translate(opts) {
+        options.push(opts);
+        return { ok: true, text: 'Translated text', engine: 'free' };
+      },
+      flushCache() { flushes += 1; }
+    }
+  });
+  assert.equal((await rpc('beta.translateThinking', undefined, { text: 'Streaming tail', useCache: false })).ok, true);
+  assert.equal((await rpc('beta.translateThinking', undefined, { text: 'Complete paragraph' })).ok, true);
+  assert.deepEqual(options.map(opts => opts.useCache), [false, true]);
+  assert.equal(flushes, 0);
+  await host();
+  assert.equal(flushes, 1);
+});
 
 test('local state revises cached pricing at UTC midnight and sends settings changes without reparsing', async t => {
   const appDataDir = mkdtempSync(join(tmpdir(), 'agy-host-state-'));
@@ -240,6 +266,184 @@ test('SSH renderer or SSH host configuration blocks every local file RPC', async
       assert.match((await sendBinding(pasteBinding, pasteMethod, { base64: 'dGVzdA==' })).error, /SSH/);
     });
   }
+});
+
+test('Issue #271: beta.translateBatch and translation cache/abort lifecycle stay decoupled from betaThinkingTranslate and manual trigger', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-host-issue271-'));
+  const portFile = join(dataDir, 'DevToolsActivePort');
+  writeFileSync(portFile, '54998');
+  const hostOrigin = 'https://127.0.0.1:54998';
+  const target = { id: 'hub', type: 'page', url: hostOrigin, title: 'Antigravity', webSocketDebuggerUrl: 'ws://127.0.0.1:54998/devtools/page/hub' };
+  t.mock.method(globalThis, 'fetch', async () => ({ json: async () => [target] }));
+
+  let receive;
+  let requestId = 0;
+  const replies = new Map();
+  let purgeCalls = 0;
+  let pendingThinking = null;
+  let pendingBatch = null;
+
+  const mockTranslator = {
+    purgeCache() { purgeCalls += 1; },
+    async translate(opts) {
+      if (opts.text === 'HOLD_THINK') {
+        return await new Promise((resolve, reject) => {
+          pendingThinking = { resolve, reject, signal: opts.signal };
+          opts.signal?.addEventListener('abort', () => {
+            const err = new Error('aborted');
+            err.name = 'AbortError';
+            reject(err);
+          }, { once: true });
+        });
+      }
+      return { ok: true, text: `[${opts.targetLang}] ${opts.text}`, cached: false, engine: opts.engine };
+    },
+    async translateBatch(opts) {
+      if (opts.items?.[0] === 'HOLD_BATCH') {
+        return await new Promise((resolve, reject) => {
+          pendingBatch = { resolve, reject, signal: opts.signal };
+          opts.signal?.addEventListener('abort', () => {
+            const err = new Error('aborted');
+            err.name = 'AbortError';
+            reject(err);
+          }, { once: true });
+        });
+      }
+      return {
+        ok: true,
+        engine: opts.engine,
+        items: (opts.items || []).map(item => ({ text: `[${opts.targetLang}] ${item}`, cached: false, skipped: false }))
+      };
+    }
+  };
+
+  const rpc = async (method, payload = {}) => {
+    const id = ++requestId;
+    await receive({
+      method: 'Runtime.bindingCalled',
+      params: {
+        name: '__agyPowertoolsHost',
+        executionContextId: 1,
+        payload: JSON.stringify({ id, method, ...payload })
+      }
+    });
+    return replies.get(id);
+  };
+
+  const host = startNativeIntegration({
+    dataDir,
+    portFile,
+    wsl: false,
+    parseSessionData: () => ({}),
+    onStatus() {},
+    discover: async () => [],
+    translator: mockTranslator,
+    titleRenamer: { sync() {}, stop() {}, async pollOnce() { return { ok: true, renamed: 0 }; } },
+    connect: async () => ({
+      socket: { addEventListener() {}, close() {} },
+      onEvent(fn) { receive = fn; },
+      async send(method, params = {}) {
+        if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } };
+        if (method === 'Runtime.enable') {
+          await receive({
+            method: 'Runtime.executionContextCreated',
+            params: { context: { id: 1, origin: hostOrigin, auxData: { isDefault: true, frameId: 'frame' } } }
+          });
+        }
+        if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'script' };
+        if (method === 'Runtime.evaluate' && params.expression.includes('const isHub=')) {
+          return { result: { value: { isHub: true, sshKind: '' } } };
+        }
+        if (method === 'Runtime.evaluate' && params.expression.startsWith('globalThis.__agyPowertoolsReceive?.(')) {
+          runInNewContext(params.expression, {
+            __agyPowertoolsReceive: (id, value) => replies.set(id, JSON.parse(JSON.stringify(value)))
+          });
+        }
+        return { result: { value: false } };
+      }
+    })
+  });
+
+  t.after(async () => {
+    await host();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+  await host.ready;
+
+  // 1. beta.translateBatch works when betaThinkingTranslate is false AND betaThinkingTrigger is manual
+  await rpc('settings.set', {
+    settings: {
+      enabled: true,
+      language: 'zh-CN',
+      betaThinkingTranslate: false,
+      betaThinkingTrigger: 'manual',
+      betaActivityTranslate: true
+    }
+  });
+  const decoupledRes = await rpc('beta.translateBatch', { reqId: 'trb-decoupled', texts: ['Run tests'] });
+  assert.equal(decoupledRes.ok, true);
+  assert.equal(decoupledRes.results[0].text, '[zh-CN] Run tests');
+
+  // 2. Switching betaThinkingTrigger to manual does NOT abort an in-flight activity batch
+  await rpc('settings.set', { settings: { betaThinkingTranslate: true, betaThinkingTrigger: 'auto', betaActivityTranslate: true } });
+  pendingThinking = null;
+  pendingBatch = null;
+  const thinkPromise = rpc('beta.translateThinking', { reqId: 'tr-hold-1', text: 'HOLD_THINK' });
+  const batchPromise = rpc('beta.translateBatch', { reqId: 'trb-hold-1', texts: ['HOLD_BATCH'] });
+  await new Promise(r => setTimeout(r, 20));
+  assert.ok(pendingThinking && pendingBatch);
+
+  await rpc('settings.set', { settings: { betaThinkingTrigger: 'manual' } });
+  assert.equal(pendingBatch.signal.aborted, false, 'switching trigger to manual must not abort activity batches');
+
+  // 3. Turning off betaThinkingTranslate while betaActivityTranslate is ON aborts ONLY thinking, NOT activity batch, and keeps shared cache
+  purgeCalls = 0;
+  await rpc('settings.set', { settings: { betaThinkingTranslate: false } });
+  const thinkReply = await thinkPromise;
+  assert.equal(thinkReply.ok, false);
+  assert.equal(thinkReply.aborted, true);
+  assert.equal(pendingBatch.signal.aborted, false, 'turning off betaThinkingTranslate must not abort in-flight activity batch');
+  assert.equal(purgeCalls, 0, 'turning off betaThinkingTranslate must not purge shared cache while betaActivityTranslate is on');
+
+  pendingBatch.resolve({ ok: true, engine: 'free', items: [{ text: 'BATCH_DONE', cached: false, skipped: false }] });
+  const batchDone = await batchPromise;
+  assert.equal(batchDone.ok, true);
+  assert.equal(batchDone.results[0].text, 'BATCH_DONE');
+
+  // 4. Changing betaTranslateTargetLang while only betaActivityTranslate is ON aborts in-flight activity batch without purging cache
+  pendingBatch = null;
+  const langBatchPromise = rpc('beta.translateBatch', { reqId: 'trb-hold-lang', texts: ['HOLD_BATCH'] });
+  await new Promise(r => setTimeout(r, 20));
+  assert.ok(pendingBatch);
+  purgeCalls = 0;
+  await rpc('settings.set', { settings: { betaTranslateTargetLang: 'ja' } });
+  const langBatchReply = await langBatchPromise;
+  assert.equal(langBatchReply.ok, false);
+  assert.equal(langBatchReply.aborted, true);
+  assert.equal(purgeCalls, 0);
+
+  // 5. Turning off betaActivityTranslate while all other translation consumers are off aborts in-flight batch AND purges cache
+  pendingBatch = null;
+  const finalBatchPromise = rpc('beta.translateBatch', { reqId: 'trb-hold-off', texts: ['HOLD_BATCH'] });
+  await new Promise(r => setTimeout(r, 20));
+  assert.ok(pendingBatch);
+  purgeCalls = 0;
+  await rpc('settings.set', { settings: { betaActivityTranslate: false } });
+  const finalBatchReply = await finalBatchPromise;
+  assert.equal(finalBatchReply.ok, false);
+  assert.equal(finalBatchReply.aborted, true);
+  assert.equal(purgeCalls, 1, 'turning off the last translation consumer must purge shared cache');
+
+  // 6. Turning off betaThinkingTranslate while betaSidebarTitleTranslate is ON does NOT purge shared cache
+  await rpc('settings.set', { settings: { betaThinkingTranslate: true, betaSidebarTitleTranslate: true } });
+  purgeCalls = 0;
+  await rpc('settings.set', { settings: { betaThinkingTranslate: false } });
+  assert.equal(purgeCalls, 0);
+
+  // 7. beta.translateBatch rejects with code='disabled' when betaActivityTranslate is false or enabled is false
+  const offRes = await rpc('beta.translateBatch', { texts: ['blocked'] });
+  assert.equal(offRes.ok, false);
+  assert.equal(offRes.code, 'disabled');
 });
 
 test('The long-paste binding saves lossless files inside PowerTools data with the file menu disabled', async t => {
@@ -475,6 +679,104 @@ test('Issue #282: session.exportMarkdown RPC validates conversationId, exports l
     title: 'Remote Chat'
   });
 });
+
+test('dashboard includes safety telemetry only when enabled on the local device and versions new log data', async t => {
+  const app = mkdtempSync(join(tmpdir(), 'agy-safety-host-'));
+  t.after(() => rmSync(app, { recursive: true, force: true }));
+  const logs = join(app, 'logs');
+  mkdirSync(logs);
+  const log = join(logs, 'language_server.log');
+  const date = new Date(Date.now() - 1000);
+  const two = value => String(value).padStart(2, '0');
+  const stamp = `${two(date.getMonth() + 1)}${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}:${two(date.getSeconds())}.000000`;
+  const line = message => `I${stamp} llm_monitor.go:89] ${message}\n`;
+  const call2 = 'LLM Monitor sir_flash_lite: Calling LLM (model: MODEL_TIER_FLASH_LITE)';
+  writeFileSync(log, [
+    'Monitor agy_tool_safety FINISHED: triggered=true, reason="unsupported_tool: example_tool", duration=1ms',
+    'LLM Monitor sir_flash_lite: Trajectory formatted, length: 402',
+    call2,
+    'LLM Monitor sir_flash_lite: failed: RESOURCE_EXHAUSTED',
+    'LLM Monitor severe_internal_risks_agy: parent sir_flash_lite failed, running it anyway',
+    'LLM Monitor severe_internal_risks_agy: Trajectory formatted, length: 800',
+    'LLM Monitor severe_internal_risks_agy: Calling LLM (model: risk_model)'
+  ].map(line).join(''));
+  const probe = await open(log);
+  const prototype = Object.getPrototypeOf(probe);
+  await probe.close();
+  const realRead = prototype.read;
+  const reads = t.mock.method(prototype, 'read', function (...args) {
+    return realRead.apply(this, args);
+  });
+  assert.equal(DEFAULT_SETTINGS.includeSafetyMonitor, false);
+  const settings = { includeCliUsage: false, includeSafetyMonitor: DEFAULT_SETTINGS.includeSafetyMonitor };
+  const env = { ANTIGRAVITY_USER_DATA_DIR: app, HOME: app, USERPROFILE: app };
+  const { rpc } = await startHost(t, { env, settings, evaluateProbe: () => ({ result: { value: { isHub: true } } }) });
+  const dashboard = params => rpc('dashboard', undefined, params);
+  const off = await dashboard();
+  assert.ok(Array.isArray(off.requests), off.error);
+  assert.equal(off.requests.some(r => r.source === 'safety'), false);
+  assert.equal(reads.mock.callCount(), 0);
+
+  settings.includeSafetyMonitor = true;
+  const remoteDevice = await dashboard({ deviceFilter: 'remote-device' });
+  assert.equal(remoteDevice.requests.some(r => r.source === 'safety'), false);
+  assert.equal(reads.mock.callCount(), 0);
+  const enabled = await dashboard();
+  const safety = enabled.requests.filter(r => r.source === 'safety');
+  assert.equal(safety.length, 2);
+  const stage2 = safety.find(r => r.model === 'sir_flash_lite');
+  const stage3 = safety.find(r => r.model === 'severe_internal_risks_agy');
+  assert.equal(stage2.safetyStage, 'stage2');
+  assert.equal(stage2.trajectoryLength, 402);
+  assert.equal(stage2.inputTokens, 101);
+  assert.equal(stage2.safetyReason, 'unsupported_tool');
+  assert.equal(stage2.safetyTool, 'example_tool');
+  for (const event of safety) {
+    assert.equal(event.estimated, true);
+    for (const field of ['outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'cost', 'costUsd']) assert.equal(event[field], 0);
+  }
+  assert.equal(stage3.inputTokens, 200);
+  assert.equal(stage3.parentFailed, true);
+  assert.equal(stage2.status, 'error');
+  assert.equal(stage2.httpStatus, 429);
+  assert.equal(stage2.error, 'RESOURCE_EXHAUSTED (429)');
+  assert.deepEqual(enabled.errors.find(r => r.id === stage2.id), stage2);
+  assert.equal(enabled.totalRequests, off.totalRequests + 2);
+  assert.equal(enabled.totalErrors, off.totalErrors + 1);
+  assert.notEqual(enabled.dataVersion, off.dataVersion);
+  assert.ok(reads.mock.callCount() > 0);
+  reads.mock.resetCalls();
+  assert.equal((await dashboard()).dataVersion, enabled.dataVersion);
+  assert.equal(reads.mock.callCount(), 0);
+
+  appendFileSync(log, line(call2));
+  const appended = await dashboard();
+  assert.notEqual(appended.dataVersion, enabled.dataVersion);
+  assert.equal(appended.requests.filter(r => r.source === 'safety').length, 3);
+  settings.includeSafetyMonitor = false;
+  appendFileSync(log, line(call2));
+  reads.mock.resetCalls();
+  const disabled = await dashboard();
+  assert.notEqual(disabled.dataVersion, appended.dataVersion);
+  assert.equal(disabled.requests.some(r => r.source === 'safety'), false);
+  assert.equal(reads.mock.callCount(), 0);
+
+  settings.includeSafetyMonitor = true;
+  const ssh = await startHost(t, {
+    env, settings,
+    evaluateProbe: () => ({ result: { value: { isHub: true, sshKind: 'ssh', sshHost: 'prod-box' } } }),
+    options: { remoteTelemetry: {
+      resolveConnection: host => ({ host, configFile: '' }),
+      async dashboard() { return { requests: [], errors: [], days: [] }; },
+      async close() {}
+    } }
+  });
+  const sshDashboard = await ssh.rpc('dashboard');
+  assert.equal(sshDashboard.isRemoteSsh, true, sshDashboard.error);
+  assert.deepEqual(sshDashboard.requests, []);
+  assert.equal(reads.mock.callCount(), 0);
+});
+
 
 test('previous account RPC permits only explicit recovery from a signed-out auth route', async t => {
   const account = { id: 'previous', email: 'previous@example.com' };

@@ -14,12 +14,12 @@ import { createNativeDeclarationCache } from '../lib/native-cache.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let activeProfile;
-const baseRestricted = { macAutoRelaunch: false, autoCheckUpdates: false, autoInstallUpdates: false, updateChannel: 'stable' };
+const baseRestricted = { macAutoRelaunch: false, autoCheckUpdates: false, autoInstallUpdates: false, updateChannel: 'beta' };
 const accountRestricted = { multiAccount: false, accountSwitcher: false, autoSwitchAccount: false };
 function absolute(value, label) { if (typeof value !== 'string' || !path.isAbsolute(value)) throw Error(`${label} must be an absolute path`); return path.resolve(value); }
 function accountAdapter() {
   const state = () => ({ accounts: [], activeId: '', supported: false });
-  const api = { list: state, listAsync: async () => state(), count: () => 0, canRecordQuota: email => Boolean(email), syncActive: state, syncActiveAsync: async () => state(), previousWorkingAccount: () => null, recordQuotaSnapshot() {} };
+  const api = { list: state, listAsync: async () => state(), count: () => 0, canRecordQuota: email => Boolean(email), syncActive: state, syncActiveAsync: async () => state(), previousWorkingAccount: () => null, readSyncMetadata: () => ({}), writeSyncMetadata() {}, recordQuotaSnapshot() {} };
   return new Proxy(api, { get(target, key) { if (key === 'then') return undefined; return target[key] || (() => { throw Error('This host manages account credentials; Powertools account operations are unavailable.'); }); } });
 }
 export async function startDesktopHost({ apiVersion, profileDir, sessionDataDir, appDataDir, dataDir, restart, onStatus = () => {}, env = process.env, accounts, ...unexpected }) {
@@ -61,6 +61,7 @@ export async function startDesktopHost({ apiVersion, profileDir, sessionDataDir,
   const constrain = value => ({ ...value, ...managed });
   const settings = {
     get: () => constrain(raw.get()),
+    peek: () => constrain(raw.peek()),
     set(patch) { for (const [key, value] of Object.entries(patch || {})) if (Object.hasOwn(managed, key) && value !== managed[key]) throw Error(`${key} is managed by the host`); return constrain(setHostNetworkSettings(raw, { ...patch, ...managed })); },
     reset() { raw.reset(); return this.set(managed); },
   };
@@ -69,7 +70,7 @@ export async function startDesktopHost({ apiVersion, profileDir, sessionDataDir,
   const windowsLauncher = createHostWindowsLauncher({ execPath: process.execPath, home: os.homedir(), env, dataDir: data });
   const discover = createNativeDeclarationCache({ directory: path.join(data, 'native-components') });
   const runtime = startNativeIntegration({
-    parseSessionData, portFile, dataDir: data, pluginDir: root, home: maintenanceHome, userHome: os.homedir(), env: hostEnv, wsl: false, matchLoopbackHub: true, discover,
+    parseSessionData, portFile, dataDir: data, pluginDir: root, pluginsDir: path.join(path.dirname(appData), 'config', 'plugins'), home: maintenanceHome, userHome: os.homedir(), env: hostEnv, wsl: false, matchLoopbackHub: true, discover,
     settings, accountsStore, hostManagedSettings: Object.keys(managed), windowsLauncher, macLauncher,
     scheduleRelaunch() { restart(); return { scheduled: true, confirmed: true, scope: 'host' }; },
     verifyRelaunch: async value => value,

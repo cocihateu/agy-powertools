@@ -18,15 +18,26 @@ function prepareRuntimeStamp(file, nextVersion, allowedVersions) {
   return { file, content: rest.length ? `${stampedHeader}\n${rest.join('\n')}` : stampedHeader };
 }
 
+function upstreamIdentity(version) {
+  const upstreamVersion = String(version || '').replace(/\+.*$/, '').replace(/(?:\.fork)?-native\.\d+$/, '');
+  const base = upstreamVersion.replace(/-.*$/, '');
+  if (!/^\d+\.\d+\.\d+$/.test(base)) throw Error('Invalid upstream version');
+  return { upstreamVersion, base };
+}
+
+export function nativeTagPrefix(version) {
+  const { upstreamVersion, base } = upstreamIdentity(version);
+  return upstreamVersion !== base ? `${upstreamVersion}.fork` : base;
+}
+
 export function stampNativeRelease(root = defaultRoot, run = '') {
   if (!/^\d{1,10}$/.test(String(run || ''))) throw Error('Expected a numeric CI build number');
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-  const base = pkg.version.replace(/[-+].*$/, '');
-  if (!/^\d+\.\d+\.\d+$/.test(base)) throw Error('Invalid upstream version');
-  // Separate increasing fork builds even when upstream did not bump its version.
-  // The native channel is a prerelease channel, never mistaken for upstream main.
-  const version = `${base}-native.${run}`;
-  const allowedVersions = new Set([pkg.version, base]);
+  const { upstreamVersion, base } = upstreamIdentity(pkg.version);
+  // Keep upstream prerelease identifiers intact so beta numbers sort numerically.
+  // Both stable and beta fork builds retain the old updater's -native.N suffix.
+  const version = `${nativeTagPrefix(pkg.version)}-native.${run}`;
+  const allowedVersions = new Set([pkg.version, upstreamVersion, base]);
 
   const writes = [];
   for (const name of ['package.json', 'plugin.json']) {
@@ -58,5 +69,10 @@ export function stampNativeRelease(root = defaultRoot, run = '') {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  console.log(stampNativeRelease(defaultRoot, process.argv[2]).version);
+  if (process.argv[2] === '--tag-prefix') {
+    const pkg = JSON.parse(fs.readFileSync(path.join(defaultRoot, 'package.json'), 'utf8'));
+    console.log(nativeTagPrefix(pkg.version));
+  } else {
+    console.log(stampNativeRelease(defaultRoot, process.argv[2]).version);
+  }
 }

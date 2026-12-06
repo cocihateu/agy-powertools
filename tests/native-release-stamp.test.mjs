@@ -5,7 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { stampNativeRelease } from '../scripts/stamp-native-release.mjs';
+import { stampNativeRelease, nativeTagPrefix } from '../scripts/stamp-native-release.mjs';
+import { execFileSync } from 'node:child_process';
+import { compareVersions } from '../lib/updates.mjs';
 import { collectPackage, encodePackage, decodePackage, validatePackage, sha256 } from '../lib/package.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -127,7 +129,7 @@ function makeNativeVmContext(origin) {
 test('stampNativeRelease stamps manifests and runtime scripts consistently and validatePackage enforces it', t => {
   const copy = copySourceTree(t);
   const pkgBefore = JSON.parse(fs.readFileSync(path.join(copy, 'package.json'), 'utf8'));
-  const expectedVersion = `${pkgBefore.version}-native.3`;
+  const expectedVersion = pkgBefore.version.includes('-') ? `${pkgBefore.version}.fork-native.3` : `${pkgBefore.version}-native.3`;
 
   const stamped = stampNativeRelease(copy, '3');
   assert.equal(stamped.version, expectedVersion);
@@ -217,4 +219,66 @@ test('stamped nativeSource boots matching UI/adapter versions so poll check neve
   ctx.__agyPowertools.bundleHash = expectedHash;
   Object.defineProperty(ctx.__agyPowertools, 'status', { configurable: true, get: () => ({ healthy: false }) });
   assert.equal(vm.runInContext(pollExpr, ctx).restore, true);
+});
+
+
+test('stable and beta stamps preserve upstream identity and support restamping', t => {
+  const copy = copySourceTree(t);
+  for (const [upstream, expected] of [
+    ['2.19.19', '2.19.19-native.1'],
+    ['2.20.0-beta.19', '2.20.0-beta.19.fork-native.1'],
+    ['2.20.0-beta.19.fork-native.7', '2.20.0-beta.19.fork-native.1'],
+  ]) {
+    const pkgPath = path.join(copy, 'package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    pkg.version = upstream;
+    fs.writeFileSync(pkgPath, JSON.stringify(pkg));
+    for (const rel of ['lib/native-client.js', 'lib/native-ui.js']) {
+      const file = path.join(copy, rel);
+      fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/^([ \t]*const version[ \t]*=[ \t]*')[^']+(';[ \t]*\r?)$/m, `$1${upstream}$2`));
+    }
+    assert.equal(stampNativeRelease(copy, '1').version, expected);
+    assert.match(expected, /-native\.\d+$/, 'installed native.3 updater must accept this suffix');
+    const bundle = collectPackage(copy);
+    assert.doesNotThrow(() => decodePackage(encodePackage(bundle), expected));
+  }
+});
+
+test('native beta release ordering keeps numeric beta and fork build identifiers', () => {
+  const versions = ['2.19.19-native.3', '2.20.0-beta.9.fork-native.1', '2.20.0-beta.19.fork-native.1', '2.20.0-beta.19.fork-native.2', '2.20.0-beta.20.fork-native.1', '2.20.0-native.1'];
+  for (let i = 1; i < versions.length; i++) assert.equal(compareVersions(versions[i - 1], versions[i]), -1);
+});
+
+
+test('nativeTagPrefix preserves upstream beta namespace and matches release CLI', () => {
+  assert.equal(nativeTagPrefix('2.19.19'), '2.19.19');
+  assert.equal(nativeTagPrefix('2.19.19-native.3'), '2.19.19');
+  assert.equal(nativeTagPrefix('2.20.0-beta.19'), '2.20.0-beta.19.fork');
+  assert.equal(nativeTagPrefix('2.20.0-beta.19.fork-native.7'), '2.20.0-beta.19.fork');
+  assert.equal(nativeTagPrefix('2.20.0-beta.19+build.9'), '2.20.0-beta.19.fork');
+  assert.throws(() => nativeTagPrefix('bad'), /Invalid upstream version/);
+  const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+  const before = fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8');
+  const prefix = execFileSync(process.execPath, [path.join(repoRoot, 'scripts/stamp-native-release.mjs'), '--tag-prefix'], { cwd: repoRoot, encoding: 'utf8' }).trim();
+  assert.equal(prefix, nativeTagPrefix(pkg.version));
+  assert.equal(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'), before, '--tag-prefix never stamps source manifests');
+  const workflow = fs.readFileSync(path.join(repoRoot, '.github/workflows/native-release.yml'), 'utf8');
+  assert.match(workflow, /tag_prefix=\$\(node scripts\/stamp-native-release\.mjs --tag-prefix\)/);
+});
+
+
+test('manual fork update guard disables automation without clobbering beta channel', () => {
+  const source = fs.readFileSync(path.join(repoRoot, 'lib/native-ui.js'), 'utf8');
+  const guard = source.match(/const applyOptions=\(\)=>\{(if\(globalThis\.__agyProject\?\.manualUpdatesOnly\)\{[^}]*\})/);
+  assert.ok(guard, 'applyOptions retains manual update guard');
+  for (const channel of ['beta', 'stable']) {
+    const options = { autoCheckUpdates: true, autoInstallUpdates: true, updateChannel: channel };
+    const ctx = vm.createContext({ __agyProject: { manualUpdatesOnly: true }, options });
+    vm.runInContext(guard[1], ctx);
+    assert.equal(options.autoCheckUpdates, false);
+    assert.equal(options.autoInstallUpdates, false);
+    assert.equal(options.updateChannel, channel, 'host-provided channel remains authoritative');
+  }
+  assert.match(source, /if \(globalThis\.__agyProject\?\.manualUpdatesOnly\) return false;/);
+  assert.match(source, /if \(!globalThis\.__agyProject\?\.manualUpdatesOnly\) \{\s*updateCheckStartupTimer/);
 });

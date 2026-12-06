@@ -100,3 +100,28 @@ test('interrupted staging lock is reclaimed only after its owner exits',t=>{
  first();assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).pid,10002);
  second();assert.equal(fs.existsSync(file),false);
 });
+
+
+test('beta fork upstream notice strips fork build and infers beta despite stable host channel', async () => {
+  let fetched;
+  const result = await checkUpstreamUpdates({ currentVersion: '2.20.0-beta.19.fork-native.1', channel: 'stable', fetcher: async url => {
+    fetched = url;
+    return Response.json([{ tag_name: 'v2.20.0-beta.20', prerelease: true, body: 'beta' }, { tag_name: 'v2.19.20', prerelease: false }]);
+  } });
+  assert.match(fetched, /\/releases\?per_page=10$/);
+  assert.equal(result.currentVersion, '2.20.0-beta.19');
+  assert.equal(result.version, '2.20.0-beta.20');
+  assert.equal(result.status, 'available');
+  assert.equal(result.canInstall, false);
+});
+
+test('installed native.3 updater can select compatible beta fork prerelease', async () => {
+  const version = '2.20.0-beta.19.fork-native.1';
+  const result = await checkForUpdates({ currentVersion: '2.19.19-native.3', channel: 'stable', project: projectInfo(), fetcher: async () => Response.json([
+    { tag_name: 'v2.20.0-beta.20', prerelease: true, assets: [] },
+    { tag_name: `v${version}`, prerelease: true, assets: [{ name: `agy-powertools-v${version}.bundle.gz`, state: 'uploaded', digest: 'sha256:' + 'a'.repeat(64) }] },
+  ]) });
+  assert.equal(result.status, 'available');
+  assert.equal(result.version, version);
+  assert.equal(result.canInstall, true);
+});
