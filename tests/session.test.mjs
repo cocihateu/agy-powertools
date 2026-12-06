@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { parseSessionData, exportTranscript, resolveConversationId } from '../sidecars/inspector/main.mjs';
-import { decodeGeneration } from '../lib/database.mjs';
+import { decodeGeneration, readDatabase } from '../lib/database.mjs';
 import { fields } from '../lib/protobuf.mjs';
 import { isHubTarget, findIdentifier, pricedSession } from '../lib/native-host.mjs';
 import { createPricingStore } from '../lib/pricing.mjs';
@@ -390,3 +390,76 @@ test('parseSessionData and pricedSession count CHECKPOINT compaction tokens and 
   }
 });
 
+
+
+test('per-round Orchestrator roles survive model switches, wakeups and queued user messages', t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-role-rounds-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'conversations'));
+  const makeFixture = (id, rounds) => {
+    const logs = join(root, 'brain', id, '.system_generated', 'logs');
+    mkdirSync(logs, { recursive: true });
+    const db = new DatabaseSync(join(root, 'conversations', `${id}.db`));
+    db.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY,data BLOB); CREATE TABLE executor_metadata(idx INTEGER PRIMARY KEY,data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY,step_type INTEGER,metadata BLOB,step_payload BLOB);');
+    const transcript = [];
+    let step = 0;
+    rounds.forEach((r, idx) => {
+      const execId = `round-${idx}`;
+      const metadata = concat(bytes(12, execId), bytes(1, timestamp(1735689600 + idx)));
+      const addStep = (type, payload = Buffer.alloc(0)) => {
+        db.prepare('INSERT INTO steps VALUES (?,?,?,?)').run(step++, type, metadata, payload);
+      };
+      if (r.user) addStep(14);
+      if (r.tag || r.text) addStep(101, bytes(114, concat(bytes(1, r.text || ''), ...(r.tag ? [bytes(3, r.tag)] : []))));
+      if (r.queued) {
+        addStep(14);
+        addStep(101, bytes(114, concat(bytes(1, '[plan review due]'), bytes(3, 'plan_mode_review'))));
+      }
+      const genStep = step;
+      addStep(15);
+      transcript.push({ step_index: genStep, type: 'PLANNER_RESPONSE', content: 'Done', model: r.name });
+      const config = r.execEnum ? bytes(60, integer(1, r.execEnum)) : Buffer.alloc(0);
+      db.prepare('INSERT INTO executor_metadata VALUES (?,?)').run(idx, concat(bytes(9, execId), bytes(10, bytes(1, config))));
+      db.prepare('INSERT INTO gen_metadata VALUES (?,?)').run(idx, concat(
+        integer(2, genStep), bytes(4, execId),
+        bytes(1, concat(integer(3, r.modelEnum), bytes(21, r.name), bytes(4, concat(integer(2, r.used), integer(3, 100))),
+          bytes(9, bytes(10, concat(integer(1, r.used), integer(4, 500000))))))
+      ));
+    });
+    db.close();
+    writeFileSync(join(logs, 'transcript.jsonl'), transcript.map(s => JSON.stringify(s)).join('\n'));
+    return { database: readDatabase(root, id), parsed: parseSessionData(id, { appDataDir: root, includeSessions: false }) };
+  };
+  const neon = { name: 'Gemini 4 Neon (XHigh)', modelEnum: 1535, used: 10000 };
+  const hydrogen = { name: 'Gemini 4 Hydrogen (XHigh)', modelEnum: 1528, used: 20000 };
+  const sol = { name: 'any/gpt-6.1-sol (Medium)', modelEnum: 2215, used: 40000 };
+  const switched = makeFixture('switched', [
+    { ...neon, execEnum: 1528, user: true },
+    { ...hydrogen, execEnum: 1528, tag: 'plan_mode_handoff' },
+    { ...hydrogen, used: 30000, execEnum: 1528, tag: 'task_notification', text: '[Message] task completed' },
+    { ...neon, execEnum: 2215, tag: 'plan_mode_handback' },
+    { ...sol, execEnum: 2215, tag: 'plan_mode_handoff', queued: true }
+  ]);
+  assert.deepEqual(switched.database.generations.map(g => g.role), ['planner', 'execution', 'execution', 'planner', 'execution']);
+  assert.deepEqual(switched.parsed.requests.map(r => r.role), ['planner', 'execution', 'execution', 'planner', 'execution']);
+  assert.deepEqual(switched.parsed.contextWindow.models.map(m => [m.shortName, m.role, m.usedTokens, m.isCurrent]), [
+    ['Neon', 'planner', 10000, false], ['Hydrogen', 'execution', 30000, false], ['any/gpt-6.1-sol', 'execution', 40000, true]
+  ]);
+  for (const planningRound of [{ user: true }, { tag: 'plan_mode_handback' }]) {
+    const dual = makeFixture(planningRound.user ? 'dual-user' : 'dual-handback', [
+      { ...sol, execEnum: 2215, tag: 'plan_mode_handoff' },
+      { ...sol, execEnum: 2215, used: 12000, ...planningRound },
+      { ...sol, execEnum: 2215, used: 15000, tag: 'task_notification', text: '[Message] task completed' }
+    ]);
+    assert.deepEqual(dual.parsed.contextWindow.models.map(m => [m.role, m.usedTokens, m.isCurrent]), [
+      ['execution', 40000, false], ['planner', 15000, true]
+    ]);
+    assert.deepEqual(dual.parsed.requests.map(r => r.role), ['execution', 'planner', 'planner']);
+  }
+  const plain = makeFixture('plain', [
+    { ...sol, tag: 'task_notification', text: 'Plan mode is off: quoted by an unrelated task' },
+    { ...sol, text: '[Message] timestamp=now sender=system content=All tasks stopped due to server restart' }
+  ]);
+  assert.equal(plain.parsed.contextWindow.hasOrchestrator, false);
+  assert.deepEqual(plain.database.generations.map(g => g.role), ['', '']);
+});

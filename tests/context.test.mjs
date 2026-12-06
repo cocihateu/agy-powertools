@@ -189,3 +189,17 @@ test('Issue #264: contextSnapshot deduplicates skills from System Prompt.childre
   const sysOnly = skillsOnlySnap.categories.find(c => c.key === 'system');
   assert.deepEqual(sysOnly.children, []);
 });
+
+
+test('the same model keeps independent planning and execution context with one current entry', () => {
+  const gen = (role, used) => ({ modelName: 'any/gpt-6.1-sol (Medium)', role, stepIndices: [used], providerInputTokens: used, context: { maxTokens: 500000 } });
+  const generations = [gen('execution', 40000), gen('planner', 12000)];
+  const planned = modelContexts(generations);
+  assert.deepEqual(planned.models.map(m => [m.key, m.usedTokens, m.isCurrent]), [
+    ['execution:any/gpt-6.1-sol', 40000, false], ['planner:any/gpt-6.1-sol', 12000, true]
+  ]);
+  const executed = modelContexts([...generations, gen('execution', 45000)]);
+  assert.deepEqual(executed.models.map(m => [m.key, m.usedTokens, m.isCurrent]), [
+    ['execution:any/gpt-6.1-sol', 45000, true], ['planner:any/gpt-6.1-sol', 12000, false]
+  ]);
+});
