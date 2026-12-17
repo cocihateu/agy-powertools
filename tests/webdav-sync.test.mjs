@@ -142,17 +142,46 @@ test('keyring adapter propagates native secret-tool errors and uses a separate s
   assert(!JSON.stringify(calls).includes('password'));
 });
 
+test('WebDAV uploads and restores the portable Prompt Library toggle', async t => {
+  assert.deepEqual(portableSettings({ promptManager: false }, { strict: true }), { promptManager: false });
+  assert.equal(portableSettings(DEFAULT_SETTINGS).promptManager, true);
+  assert.throws(() => portableSettings({ promptManager: 'false' }, { strict: true }), { code: 'webdavSnapshot' });
+
+  const { service, settings, puts, preview } = fixture(t);
+  settings.set({ promptManager: false });
+  assert.deepEqual(await service.dispatch('upload'), { duplicate: false });
+  const [[file]] = puts;
+  settings.set({ promptManager: true });
+  const review = await preview(file);
+  assert.ok(review.modes.merge.diff.settings.includes('promptManager'));
+  const result = await service.dispatch('apply', { file, previewToken: review.previewToken, mode: 'merge' });
+  assert.equal(result.restored, true);
+  assert.equal(settings.get().promptManager, false);
+});
+
 test('portable allowlist rejects nested values and never exports WebDAV, proxy, paths or AI keys', () => {
-  const raw = { ...DEFAULT_SETTINGS, webdavUrl: origin, customFont: '/local/fonts', proxyUrl: 'http://account:private@proxy:8000', syncDir: '/private/data', apiKey: 'sk-super-secret', nested: { password: 'secret' }, updateChannel: 'beta' };
+  const raw = { ...DEFAULT_SETTINGS, webdavUrl: origin, customFont: '/local/fonts', customCodeFont: '/local/code-fonts', proxyUrl: 'http://account:private@proxy:8000', syncDir: '/private/data', apiKey: 'sk-super-secret', nested: { password: 'secret' }, updateChannel: 'beta' };
   const portable = portableSettings(raw);
-  for (const key of ['customFont', 'proxyUrl', 'syncDir', 'apiKey', 'nested', 'updateChannel', ...Object.keys(WEBDAV_DEFAULTS)]) assert(!Object.hasOwn(portable, key), key);
+  for (const key of ['customFont', 'customCodeFont', 'proxyUrl', 'proxyExternalSubagents', 'syncDir', 'apiKey', 'nested', 'updateChannel', ...Object.keys(WEBDAV_DEFAULTS)]) assert(!Object.hasOwn(portable, key), key);
   for (const key of Object.keys(WEBDAV_DEFAULTS)) {
     assert(NON_PORTABLE_SETTING_KEYS.has(key));
     assert(!Object.hasOwn(exportSettingsPayload(raw).settings, key));
   }
   assert.throws(() => portableSettings({ compact: { value: true } }, { strict: true }), { code: 'webdavSnapshot' });
   assert.throws(() => portableSettings({ proxyEnabled: true }, { strict: true }), { code: 'webdavSnapshot' });
+  assert.throws(() => portableSettings({ proxyExternalSubagents: false }, { strict: true }), { code: 'webdavSnapshot' });
+  assert.throws(() => portableSettings({ composerWorkingBeamThickness: 10 }, { strict: true }), { code: 'webdavSnapshot' });
+  assert.equal(portableSettings({ composerWorkingBeamThickness: 60 }, { strict: true }).composerWorkingBeamThickness, 60);
   assert.equal(portable.compact, DEFAULT_SETTINGS.compact);
+  for (const font of ['', 'Maple Mono']) {
+    const { bytes, fingerprint } = encodeWebdavSnapshot({ settings: { customCodeFont: font } });
+    assert.equal(decodeWebdavSnapshot(bytes, fingerprint).settings.customCodeFont, font);
+  }
+  assert.throws(() => portableSettings({ customCodeFont: 'Inter;serif' }, { strict: true }), { code: 'webdavSnapshot' });
+  for (const pricingMode of ['promo', 'standard']) {
+    const { bytes, fingerprint } = encodeWebdavSnapshot({ settings: { pricingMode } });
+    assert.equal(decodeWebdavSnapshot(bytes, fingerprint).settings.pricingMode, pricingMode);
+  }
 });
 
 test('possible leaked credentials abort snapshot upload before contacting the server', async t => {
@@ -171,6 +200,16 @@ test('possible leaked credentials abort snapshot upload before contacting the se
   assert.deepEqual(network, []);
 });
 
+test('WebDAV rejects partial local account lists before uploading any metadata', async context => {
+  const { service, dataDir, network } = fixture(context, { prefs: { webdavSyncAccountMeta: true } });
+  const path = join(dataDir, 'accounts.json');
+  const content = JSON.stringify({ accounts: [{ id: 'alpha', email: 'alpha@example.com' }, { id: 'beta' }] });
+  writeFileSync(path, content);
+  await reject(service.dispatch('upload'), 'webdavLocal');
+  assert.deepEqual(network, []);
+  assert.equal(readFileSync(path, 'utf8'), content);
+});
+
 test('settings, CSS themes, translations and account metadata round-trip with exact mode diffs and a backup', async t => {
   const { service, dataDir, settings, accounts, puts, preview } = fixture(t, { prefs: { webdavSyncAccountMeta: true } });
   const accountPath = join(dataDir, 'accounts.json');
@@ -178,7 +217,7 @@ test('settings, CSS themes, translations and account metadata round-trip with ex
   const a = { id: 'a', email: 'A@example.com', alias: 'Label A', note: 'Note A', group: 'Team', tags: ['Group A'], avatarUrl: 'https://avatar.example/?token=private', oauth: { refreshToken: 'secret-a' } };
   const b = { id: 'b', email: 'b@example.com', alias: 'Label B', note: '', tags: [], authBlob: 'secret-b' };
   const c = { id: 'c', email: 'c@example.com', alias: 'Label C', oauth: { accessToken: 'local-secret-c' } };
-  store(accountPath, { activeId: 'a', accounts: [b, a] });
+  writeFileSync(accountPath, '\uFEFF' + JSON.stringify({ activeId: 'a', accounts: [b, a] }));
   store(dictPath, { en: { Hello: 'Custom text' } });
   saveThemeCss(dataDir, 'default', 'body { color: blue; }');
   createCustomCssTheme(dataDir, { id: 'custom-work', name: 'Work', css: 'body { color: red; }' });
@@ -191,7 +230,7 @@ test('settings, CSS themes, translations and account metadata round-trip with ex
   for (const text of ['secret-a', 'secret-b', 'name:secret', 'avatar.example', 'A@example.com', 'webdavUrl', 'oauth', 'authBlob']) assert(!serialized.includes(text), text);
   assert.equal(JSON.parse(serialized).containsSecrets, false);
 
-  store(accountPath, { activeId: 'a', accounts: [{ ...a, alias: '', group: '', note: '', tags: [] }, c, b] });
+  writeFileSync(accountPath, '\uFEFF' + JSON.stringify({ activeId: 'a', accounts: [{ ...a, alias: '', group: '', note: '', tags: [] }, c, b] }));
   store(dictPath, { en: { Hello: 'Old', Local: 'Keep when merging' } });
   saveThemeCss(dataDir, 'default', 'body { color: green; }');
   saveThemeCss(dataDir, 'warm-paper', 'body { margin: 0; }');
@@ -286,4 +325,102 @@ test('all supported locales cover every WebDAV label and error without forbidden
     for (const [key, value] of Object.entries(messages)) assert(typeof value === 'string' && value.length && !/[\u00B7\u2022\u2027\u30FB]/u.test(value), `${language}/${key}`);
     if (language !== 'en') assert.notEqual(messages.upload, getWebdavMessages('en').upload, language);
   }
+});
+
+test('Issue #470: localizeHostUi round-trips through WebDAV portable settings, strict snapshots, merge/replace, and legacy snapshots', async t => {
+  const portable = portableSettings({ ...DEFAULT_SETTINGS, language: 'fr', localizeHostUi: false });
+  assert.equal(portable.language, 'fr');
+  assert.equal(portable.localizeHostUi, false);
+  assert.deepEqual(portableSettings({ language: 'fr', localizeHostUi: false }, { strict: true }), { language: 'fr', localizeHostUi: false });
+  assert.throws(() => portableSettings({ localizeHostUi: 'false' }, { strict: true }), { code: 'webdavSnapshot' });
+
+  const { service, settings, puts, publish, preview } = fixture(t);
+  settings.set({ language: 'fr', localizeHostUi: false });
+  assert.deepEqual(await service.dispatch('upload'), { duplicate: false });
+  const [[uploadedFile]] = puts;
+
+  settings.set({ language: 'zh-CN', localizeHostUi: true });
+  const review = await preview(uploadedFile);
+  assert(review.modes.merge.diff.settings.includes('localizeHostUi'));
+  assert(review.modes.replace.diff.settings.includes('localizeHostUi'));
+  const applied = await service.dispatch('apply', { file: uploadedFile, previewToken: review.previewToken, mode: 'merge' });
+  assert.equal(applied.restored, true);
+  assert.equal(settings.get().language, 'fr');
+  assert.equal(settings.get().localizeHostUi, false);
+
+  // Legacy snapshot omitting localizeHostUi remains valid and merges without failing
+  const legacyFile = publish({ settings: { compact: false } });
+  const legacyPreview = await preview(legacyFile);
+  const legacyApplied = await service.dispatch('apply', { file: legacyFile, previewToken: legacyPreview.previewToken, mode: 'merge' });
+  assert.equal(legacyApplied.restored, true);
+  assert.equal(settings.get().compact, false);
+  assert.equal(settings.get().localizeHostUi, false);
+});
+
+test('compact sidebar monitor setting syncs through WebDAV and survives snapshots that omit it', async t => {
+  const key = 'sidebarRunningGroupCompact';
+  assert.throws(() => portableSettings({ [key]: 'true' }, { strict: true }), { code: 'webdavSnapshot' });
+  const { service, settings, puts, publish, preview } = fixture(t);
+  settings.set({ [key]: true });
+  assert.deepEqual(await service.dispatch('upload'), { duplicate: false });
+  const [[file]] = puts;
+
+  settings.set({ [key]: false });
+  const review = await preview(file);
+  assert.ok(review.modes.merge.diff.settings.includes(key));
+  const applied = await service.dispatch('apply', { file, previewToken: review.previewToken, mode: 'merge' });
+  assert.equal(applied.restored, true);
+  assert.equal(settings.get()[key], true);
+
+  const legacyFile = publish({ settings: { compact: false } });
+  const legacy = await preview(legacyFile);
+  await service.dispatch('apply', { file: legacyFile, previewToken: legacy.previewToken, mode: 'merge' });
+  assert.equal(settings.get().compact, false);
+  assert.equal(settings.get()[key], true);
+});
+
+test('fileRevealClickModifier round-trips through WebDAV portable settings and strict validation', () => {
+  const portable = portableSettings({ ...DEFAULT_SETTINGS, fileRevealClickModifier: 'alt' });
+  assert.equal(portable.fileRevealClickModifier, 'alt');
+  assert.deepEqual(portableSettings({ fileRevealClickModifier: 'mod+shift' }, { strict: true }), { fileRevealClickModifier: 'mod+shift' });
+  assert.throws(() => portableSettings({ fileRevealClickModifier: 'ctrl' }, { strict: true }), { code: 'webdavSnapshot' });
+  assert.throws(() => portableSettings({ fileRevealClickModifier: true }, { strict: true }), { code: 'webdavSnapshot' });
+});
+
+test('WebDAV cross-device sync excludes machine-local sshBin on push and pull', async t => {
+  assert.equal(NON_PORTABLE_SETTING_KEYS.has('sshBin'), true);
+  assert.deepEqual(portableSettings({ sshBin: '/usr/bin/ssh' }), {});
+  assert.throws(() => portableSettings({ sshBin: '/usr/bin/ssh' }, { strict: true }), { code: 'webdavSnapshot' });
+
+  const { service, settings, puts, publish, preview } = fixture(t);
+  settings.set({ sshBin: 'C:\\Program Files\\OpenSSH\\ssh.exe', compact: false });
+  assert.deepEqual(await service.dispatch('upload'), { duplicate: false });
+  const [[file, bytes]] = puts;
+  const serialized = gunzipSync(Buffer.from(bytes)).toString('utf8');
+  assert.equal(serialized.includes('sshBin'), false);
+  assert.equal(serialized.includes('OpenSSH'), false);
+
+  // A snapshot from another device cannot insert or overwrite the local sshBin path
+  const remoteWithSshBin = `agy-v1-${'0'.repeat(64)}-other-device.json.gz`;
+  puts.set(remoteWithSshBin, gzipSync(JSON.stringify({
+    schemaVersion: 1,
+    phase: 1,
+    containsSecrets: false,
+    content: { settings: { compact: true, sshBin: '/usr/bin/ssh' } }
+  })));
+  await assert.rejects(() => preview(remoteWithSshBin), { code: 'webdavSnapshot' });
+  const remotePortable = publish({ settings: { compact: true, promptManager: false } });
+  const review = await preview(remotePortable);
+  assert.equal(review.modes.merge.diff.settings.includes('sshBin'), false);
+  await service.dispatch('apply', { file: remotePortable, previewToken: review.previewToken, mode: 'merge' });
+  assert.equal(settings.get().compact, true);
+  assert.equal(settings.get().promptManager, false);
+  assert.equal(settings.get().sshBin, 'C:\\Program Files\\OpenSSH\\ssh.exe');
+
+  // Changing only sshBin locally does not make the uploaded snapshot stale or patchable
+  settings.set({ sshBin: '/usr/local/bin/ssh' });
+  const pulled = await preview(file);
+  assert.equal(pulled.modes.merge.diff.settings.includes('sshBin'), false);
+  await service.dispatch('apply', { file, previewToken: pulled.previewToken, mode: 'merge' });
+  assert.equal(settings.get().sshBin, '/usr/local/bin/ssh');
 });

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
@@ -17,11 +17,15 @@ import {
   exportSettingsPayload,
   EXTERNAL_PERMISSIONS,
   EXTERNAL_WORKER_EFFORTS,
+  FILE_REVEAL_CLICK_MODIFIERS,
   formatPromptEnhanceHotkey,
   isValidPromptEnhanceHotkey,
+  isValidSshBin,
   matchPromptEnhanceHotkey,
   NON_PORTABLE_SETTING_KEYS,
   normalizePromptEnhanceHotkey,
+  normalizeSettings,
+  resolveHostUiLanguage,
   resolveTranslateTargetLang,
   sanitizeImportedSettings,
   SETTINGS_EXPORT_FORMAT,
@@ -39,6 +43,64 @@ import {
 } from '../lib/settings.mjs';
 import { startNativeIntegration } from '../lib/native-host.mjs';
 
+test('sshBin defaults to empty, validates safe executable paths, persists locally, and stays out of exports/imports', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-sshbin-settings-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const settings = createSettingsStore(directory);
+  assert.equal(DEFAULT_SETTINGS.sshBin, '');
+  assert.equal(settings.get().sshBin, '');
+  assert.equal(NON_PORTABLE_SETTING_KEYS.has('sshBin'), true);
+
+  for (const value of [
+    '', '   ', 'ssh', 'ssh.exe', '  ssh.exe  ',
+    '/usr/bin/ssh', '/usr/local/bin/ssh', '/mnt/c/Program Files/Git/usr/bin/ssh.exe',
+    'C:\\Program Files\\OpenSSH\\ssh.exe', 'c:/Program Files/OpenSSH/ssh.exe', '  D:\\Tools\\ssh.exe  '
+  ]) {
+    assert.equal(isValidSshBin(value), true, `expected valid sshBin: ${JSON.stringify(value)}`);
+  }
+  for (const value of [
+    null, undefined, 123, true, {}, [],
+    'ssh -o ProxyCommand=calc', 'ssh -T', 'ssh\t-o', 'ssh\n', 'ssh\r',
+    '.', '..', 'C:ssh.exe', 'ssh:name', 'ssh+tool',
+    '-oProxyCommand=calc', '--version',
+    'ssh;id', 'ssh&&calc', 'ssh|calc', 'ssh`id`', 'ssh$(id)', 'ssh"x', "ssh'x", 'ssh$x', 'ssh<x', 'ssh>x',
+    'ssh\x00', 'ssh\x01', 'ssh\x7f', '/usr/bin/ssh\n',
+    './ssh', '../ssh', 'bin/ssh', 'bin\\ssh', 'C:ssh\\ssh.exe', 'relative\\ssh.exe',
+    '//server/share/ssh', '\\\\server\\share\\ssh.exe',
+    '/usr/bin/../bin/ssh', 'C:\\tools\\..\\ssh.exe',
+    '/usr/bin/', '/usr/bin//', 'C:\\OpenSSH\\', '/',
+    'a'.repeat(513), `/usr/bin/${'a'.repeat(510)}`
+  ]) {
+    assert.equal(isValidSshBin(value), false, `expected invalid sshBin: ${JSON.stringify(value)}`);
+  }
+
+  const updated = settings.set({ sshBin: '  /usr/bin/ssh  ' });
+  assert.equal(updated.sshBin, '/usr/bin/ssh');
+  assert.equal(createSettingsStore(directory).get().sshBin, '/usr/bin/ssh');
+  assert.equal(normalizeSettings({ sshBin: '  ssh.exe  ' }).sshBin, 'ssh.exe');
+  assert.equal(normalizeSettings({ sshBin: 'relative/ssh' }).sshBin, '');
+  assert.equal(normalizeSettings({ sshBin: 42 }).sshBin, '');
+  assert.throws(() => settings.set({ sshBin: '-oProxyCommand=calc' }), /设置/);
+  assert.equal(createSettingsStore(directory).get().sshBin, '/usr/bin/ssh');
+
+  const exported = exportSettingsPayload(settings.get());
+  assert.equal(Object.hasOwn(exported.settings, 'sshBin'), false);
+  const sanitized = sanitizeImportedSettings({
+    ...exported,
+    settings: { ...exported.settings, sshBin: '/usr/bin/ssh' }
+  });
+  assert.equal(Object.hasOwn(sanitized.patch, 'sshBin'), false);
+  assert.equal(sanitized.skippedKeys.includes('sshBin'), true);
+  assert.throws(() => sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { sshBin: '/usr/bin/ssh' }
+  }), { code: 'no-applicable-settings' });
+
+  assert.equal(settings.reset().sshBin, '');
+  assert.equal(createSettingsStore(directory).get().sshBin, '');
+});
+
 test('local HTML preview is opt-in and portable', t => {
   const directory = mkdtempSync(join(tmpdir(), 'agy-html-settings-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -52,6 +114,22 @@ test('local HTML preview is opt-in and portable', t => {
   assert.equal(exported.settings.localHtmlPreview, true);
   assert.equal(sanitizeImportedSettings(exported).patch.localHtmlPreview, true);
   assert.equal(settings.reset().localHtmlPreview, false);
+});
+
+test('Prompt Library defaults to enabled and persists as a portable boolean', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-prompt-settings-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const settings = createSettingsStore(directory);
+  assert.equal(DEFAULT_SETTINGS.promptManager, true);
+  assert.equal(settings.get().promptManager, true);
+  assert.equal(normalizeSettings({ promptManager: 'false' }).promptManager, true);
+  assert.throws(() => settings.set({ promptManager: 'false' }), /设置/);
+  settings.set({ promptManager: false });
+  assert.equal(createSettingsStore(directory).get().promptManager, false);
+  const exported = exportSettingsPayload(settings.get());
+  assert.equal(exported.settings.promptManager, false);
+  assert.equal(sanitizeImportedSettings(exported).patch.promptManager, false);
+  assert.equal(settings.reset().promptManager, true);
 });
 
 test('settings persist, merge safely, and reject unknown options without changing saved data', () => {
@@ -75,6 +153,14 @@ test('settings persist, merge safely, and reject unknown options without changin
     }
     store.set({ customFont: '' });
     assert.equal(store.get().customFont, '');
+    assert.equal(store.get().customCodeFont, '');
+    store.set({ customCodeFont: '  Ricty Diminished Discord  ' });
+    assert.equal(createSettingsStore(directory).get().customCodeFont, 'Ricty Diminished Discord');
+    for (const customCodeFont of [null, true, 123, 'x'.repeat(129), 'Ricty\nMono', 'Ricty\u0000Mono', ...[';', '{', '}', '\\', '<', '>', '\u0085'].map(c => 'Font' + c)]) {
+      assert.throws(() => store.set({ customCodeFont }), /设置/);
+    }
+    store.set({ customCodeFont: '' });
+    assert.equal(store.get().customCodeFont, '');
     store.set({ compact: false, timing: false });
     assert.equal(createSettingsStore(directory).get().compact, false);
     assert.equal(store.get().userBubbleTint, false);
@@ -115,7 +201,8 @@ test('settings persist, merge safely, and reject unknown options without changin
     assert.equal(store.get().composerWorkingBeam, false);
     assert.equal(store.get().composerWorkingBeamPalette, 'gemini');
     assert.equal(store.get().composerWorkingBeamSpeed, 100);
-    store.set({ overviewQuota: true, composerQuota: true, composerQuotaWindow: 'weekly', composerIndicatorTone: 'muted', composerIndicatorCompact: true, composerQuotaHalo: true, composerQuotaHaloWindow: 'weekly', composerQuotaHaloTone: 'monochrome', composerWorkingBeam: true, composerWorkingBeamPalette: 'aurora', composerWorkingBeamSpeed: 150 });
+    assert.equal(store.get().composerWorkingBeamThickness, 100);
+    store.set({ overviewQuota: true, composerQuota: true, composerQuotaWindow: 'weekly', composerIndicatorTone: 'muted', composerIndicatorCompact: true, composerQuotaHalo: true, composerQuotaHaloWindow: 'weekly', composerQuotaHaloTone: 'monochrome', composerWorkingBeam: true, composerWorkingBeamPalette: 'aurora', composerWorkingBeamSpeed: 150, composerWorkingBeamThickness: 60 });
     assert.equal(store.get().overviewQuota, true);
     assert.equal(store.get().composerQuota, true);
     assert.equal(store.get().composerQuotaWindow, 'weekly');
@@ -127,15 +214,18 @@ test('settings persist, merge safely, and reject unknown options without changin
     assert.equal(store.get().composerWorkingBeam, true);
     assert.equal(store.get().composerWorkingBeamPalette, 'aurora');
     assert.equal(store.get().composerWorkingBeamSpeed, 150);
-    store.set({ composerQuotaWindow: '5h', composerQuotaHaloWindow: '5h', composerWorkingBeamPalette: 'quota', composerWorkingBeamSpeed: 25 });
+    assert.equal(store.get().composerWorkingBeamThickness, 60);
+    store.set({ composerQuotaWindow: '5h', composerQuotaHaloWindow: '5h', composerWorkingBeamPalette: 'quota', composerWorkingBeamSpeed: 25, composerWorkingBeamThickness: 25 });
     assert.equal(store.get().composerQuotaWindow, '5h');
     assert.equal(store.get().composerQuotaHaloWindow, '5h');
     assert.equal(store.get().composerWorkingBeamPalette, 'quota');
     assert.equal(store.get().composerWorkingBeamSpeed, 25);
-    store.set({ composerQuotaWindow: 'both', composerWorkingBeamSpeed: 200 });
+    assert.equal(store.get().composerWorkingBeamThickness, 25);
+    store.set({ composerQuotaWindow: 'both', composerWorkingBeamSpeed: 200, composerWorkingBeamThickness: 200 });
     assert.equal(store.get().composerQuotaWindow, 'both');
     assert.equal(store.get().composerWorkingBeamSpeed, 200);
-    store.set({ overviewQuota: false, composerQuota: false, composerQuotaWindow: 'auto', composerIndicatorTone: 'semantic', composerIndicatorCompact: false, composerQuotaHalo: false, composerQuotaHaloWindow: 'auto', composerQuotaHaloTone: 'semantic', composerWorkingBeam: false, composerWorkingBeamPalette: 'gemini', composerWorkingBeamSpeed: 100 });
+    assert.equal(store.get().composerWorkingBeamThickness, 200);
+    store.set({ overviewQuota: false, composerQuota: false, composerQuotaWindow: 'auto', composerIndicatorTone: 'semantic', composerIndicatorCompact: false, composerQuotaHalo: false, composerQuotaHaloWindow: 'auto', composerQuotaHaloTone: 'semantic', composerWorkingBeam: false, composerWorkingBeamPalette: 'gemini', composerWorkingBeamSpeed: 100, composerWorkingBeamThickness: 100 });
     assert.equal(store.get().messageEdit, true);
     assert.equal(store.get().fileContextMenu, true);
     assert.equal(store.get().macAutoRelaunch, true);
@@ -154,10 +244,8 @@ test('settings persist, merge safely, and reject unknown options without changin
     store.set({ sidebarFolderDropPin: true });
     assert.equal(store.get().sidebarFolderDropPin, true);
     store.set({ sidebarFolderDropPin: false });
-    assert.equal(store.get().sessionSearch, true);
-    store.set({ sessionSearch: false });
-    assert.equal(store.get().sessionSearch, false);
-    store.set({ sessionSearch: true });
+    assert.equal(Object.hasOwn(DEFAULT_SETTINGS, 'sessionSearch'), false);
+    assert.equal(Object.hasOwn(DEFAULT_SETTINGS, 'externalNativeWakeup'), false);
     assert.equal(store.get().subagentTelemetry, true);
     store.set({ subagentTelemetry: false }); assert.equal(store.get().subagentTelemetry, false);
     store.set({ subagentTelemetry: true }); assert.equal(store.get().subagentTelemetry, true);
@@ -183,12 +271,16 @@ test('settings persist, merge safely, and reject unknown options without changin
     assert.equal(store.get().proxyUrl, '');
     assert.equal(store.get().proxyBypass, 'localhost,127.0.0.1,::1');
     assert.equal(store.get().proxyForceHttp1, false);
-    store.set({ proxyEnabled: true, proxyUrl: 'http://127.0.0.1:7897/', proxyBypass: '192.168.0.0/16', proxyForceHttp1: true });
+    assert.equal(store.get().proxyExternalSubagents, true);
+    assert.equal(normalizeSettings({ proxyExternalSubagents: 'false' }).proxyExternalSubagents, true);
+    store.set({ proxyEnabled: true, proxyUrl: 'http://127.0.0.1:7897/', proxyBypass: '192.168.0.0/16', proxyForceHttp1: true, proxyExternalSubagents: false });
     assert.equal(store.get().proxyEnabled, true);
     assert.equal(store.get().proxyUrl, 'http://127.0.0.1:7897');
     assert.equal(store.get().proxyBypass, 'localhost,127.0.0.1,::1,192.168.0.0/16');
     assert.equal(store.get().proxyForceHttp1, true);
+    assert.equal(store.get().proxyExternalSubagents, false);
     store.set({ proxyEnabled: false, proxyUrl: '', proxyBypass: 'localhost,127.0.0.1,::1', proxyForceHttp1: false });
+    assert.equal(store.get().proxyExternalSubagents, false);
     assert.equal(store.get().sidebarProjectLimit, 0);
     store.set({ sidebarProjectLimit: 3 }); assert.equal(store.get().sidebarProjectLimit, 3);
     store.set({ sidebarProjectLimit: -1 }); assert.equal(store.get().sidebarProjectLimit, -1);
@@ -236,11 +328,19 @@ test('settings persist, merge safely, and reject unknown options without changin
     store.set({ tokenUnit: 'zh', currency: 'CNY' });
     assert.equal(store.get().tokenUnit, 'zh');
     assert.equal(store.get().currency, 'CNY');
-    // Legacy settings.json containing cnyRate loads cleanly without errors and strips unknown key
-    writeFileSync(join(directory, 'settings.json'), JSON.stringify({ ...store.get(), cnyRate: 7.2 }, null, 2));
+    // Legacy settings.json containing removed keys (cnyRate, sessionSearch, externalNativeWakeup) loads cleanly,
+    // and legacy includeT3Acp/includeOrcaAcp without includeExternalAcp auto-migrates includeExternalAcp to true.
+    writeFileSync(join(directory, 'settings.json'), JSON.stringify({ ...store.get(), cnyRate: 7.2, sessionSearch: false, externalNativeWakeup: false }, null, 2));
     const legacyLoaded = store.get();
     assert.equal(legacyLoaded.currency, 'CNY');
     assert.equal(Object.hasOwn(legacyLoaded, 'cnyRate'), false);
+    assert.equal(Object.hasOwn(legacyLoaded, 'sessionSearch'), false);
+    assert.equal(Object.hasOwn(legacyLoaded, 'externalNativeWakeup'), false);
+    const { includeExternalAcp: _omitExtAcp, ...legacyAcpRaw } = { ...store.get(), includeT3Acp: true };
+    writeFileSync(join(directory, 'settings.json'), JSON.stringify(legacyAcpRaw, null, 2));
+    assert.equal(store.get().includeExternalAcp, true);
+    store.set({ includeExternalAcp: false, includeT3Acp: false, includeOrcaAcp: false });
+    assert.equal(store.get().includeExternalAcp, false);
     store.set({ tokenUnit: 'compact', currency: 'USD' });
     store.set({ enabled: false }); assert.equal(store.get().enabled, false);
     assert.equal(DEFAULT_SETTINGS.contextLimit, 0);
@@ -248,7 +348,7 @@ test('settings persist, merge safely, and reject unknown options without changin
     store.set({contextLimit:256000});assert.equal(store.get().contextLimit,256000);
     store.set({contextLimit:0});assert.equal(store.get().contextLimit,0);
     const before = readFileSync(join(directory, 'settings.json'), 'utf8');
-    for (const value of [{ compact: 'false' }, { pinOverview: 'yes' }, { pinOverview: 1 }, { turnMeta: 'yes' }, { userBubbleTint: 'yes' }, { userBubblePreset: 'neon' }, { userBubbleColor: 'red' }, { userBubbleColor: '#123;color:red' }, { userBubbleStrength: 5 }, { userBubbleStrength: 105 }, { userBubbleStrength: 20.5 }, { sessionSearch: 'yes' }, { sidebarFolderDrop: 'yes' }, { sidebarFolderDropPin: 'yes' }, { composerQuotaWindow: '1d' }, { composerQuotaWindow: true }, { composerQuotaHaloWindow: '1d' }, { composerQuotaHaloTone: 'neon' }, { composerIndicatorTone: 'mono' }, { composerIndicatorCompact: 'yes' }, { composerQuota: 1 }, { composerWorkingBeamSpeed: 20 }, { composerWorkingBeamSpeed: 205 }, { composerWorkingBeamSpeed: 100.5 }, { composerWorkingBeamSpeed: '100' }, { sidebarRunningBeam: 'yes' }, { sidebarRunningBeamPalette: 'quota' }, { sidebarRunningBeamStyle: 'pulse' }, { sidebarRunningBeamStyle: 'orbit' }, { sidebarRunningBeamStyle: 123 }, { sidebarRunningBeamSpeed: 20 }, { sidebarRunningBeamSpeed: 205 }, { sidebarRunningBeamSpeed: 100.5 }, { sidebarRunningBeamSpeed: '100' }, { sidebarHideNativeSpinner: 1 }, { sidebarRunningGroup: 'on' }, { sidebarRunningGroupKeepUnread: 'on' }, { unknown: true }, { toString: false }, {language:'invalid'}, {overviewRange:'custom'}, {overviewRange:'invalid'}, {pricingMode:'batch'}, {pricingMode:true}, {tokenUnit:'metric'}, {tokenUnit:1}, {currency:'ZZZ'}, {currency:'cny'}, {cnyRate:7.2}, {accountViewMode:'grid'}, {accountQuotaWindow:'1h'}, {hideClaudeQuota:'yes'}, {proxyUrl:'ftp://127.0.0.1:21'}, {proxyUrl:'http://127.0.0.1:7897;calc'}, {proxyBypass:'localhost"bad'}, {contextLimit:999999}, []]) assert.throws(() => store.set(value), /设置/);
+    for (const value of [{ compact: 'false' }, { pinOverview: 'yes' }, { pinOverview: 1 }, { turnMeta: 'yes' }, { userBubbleTint: 'yes' }, { userBubblePreset: 'neon' }, { userBubbleColor: 'red' }, { userBubbleColor: '#123;color:red' }, { userBubbleStrength: 5 }, { userBubbleStrength: 105 }, { userBubbleStrength: 20.5 }, { sidebarFolderDrop: 'yes' }, { sidebarFolderDropPin: 'yes' }, { composerQuotaWindow: '1d' }, { composerQuotaWindow: true }, { composerQuotaHaloWindow: '1d' }, { composerQuotaHaloTone: 'neon' }, { composerIndicatorTone: 'mono' }, { composerIndicatorCompact: 'yes' }, { composerQuota: 1 }, { composerWorkingBeamSpeed: 20 }, { composerWorkingBeamSpeed: 205 }, { composerWorkingBeamSpeed: 100.5 }, { composerWorkingBeamSpeed: '100' }, { composerWorkingBeamThickness: 20 }, { composerWorkingBeamThickness: 205 }, { composerWorkingBeamThickness: 100.5 }, { composerWorkingBeamThickness: '100' }, { sidebarRunningBeam: 'yes' }, { sidebarRunningBeamPalette: 'quota' }, { sidebarRunningBeamStyle: 'pulse' }, { sidebarRunningBeamStyle: 'orbit' }, { sidebarRunningBeamStyle: 123 }, { sidebarRunningBeamSpeed: 20 }, { sidebarRunningBeamSpeed: 205 }, { sidebarRunningBeamSpeed: 100.5 }, { sidebarRunningBeamSpeed: '100' }, { sidebarHideNativeSpinner: 1 }, { sidebarRunningGroup: 'on' }, { sidebarRunningGroupKeepUnread: 'on' }, { unknown: true }, { toString: false }, {language:'invalid'}, {overviewRange:'custom'}, {overviewRange:'invalid'}, {pricingMode:'batch'}, {pricingMode:true}, {tokenUnit:'metric'}, {tokenUnit:1}, {currency:'ZZZ'}, {currency:'cny'}, {cnyRate:7.2}, {accountViewMode:'grid'}, {accountQuotaWindow:'1h'}, {hideClaudeQuota:'yes'}, {proxyUrl:'ftp://127.0.0.1:21'}, {proxyUrl:'http://127.0.0.1:7897;calc'}, {proxyBypass:'localhost"bad'}, {contextLimit:999999}, []]) assert.throws(() => store.set(value), /设置/);
     assert.equal(readFileSync(join(directory, 'settings.json'), 'utf8'), before);
     store.set(DEFAULT_SETTINGS); assert.deepEqual(store.get(), DEFAULT_SETTINGS);
     store.set({ compact: false, language: DEFAULT_SETTINGS.language === 'en' ? 'zh-CN' : 'en' });
@@ -337,11 +437,12 @@ test('stripProxyUrlCredentials and exportSettingsPayload strip proxy auth and ex
   );
 
   // Without proxy credentials, strippedProxyAuth is false
-  const cleanExport = exportSettingsPayload({ ...DEFAULT_SETTINGS, proxyUrl: 'http://127.0.0.1:7897', sidebarRunningBeamStyle: 'pulse-outside', composerWorkingBeamSpeed: 150, sidebarRunningBeamSpeed: 75, tokenUnit: 'zh', currency: 'CNY', composerIndicatorTone: 'muted', composerIndicatorCompact: true, composerQuota: true, composerQuotaWindow: 'both', composerQuotaHaloTone: 'monochrome', pinOverview: true });
+  const cleanExport = exportSettingsPayload({ ...DEFAULT_SETTINGS, proxyUrl: 'http://127.0.0.1:7897', sidebarRunningBeamStyle: 'pulse-outside', composerWorkingBeamSpeed: 150, composerWorkingBeamThickness: 60, sidebarRunningBeamSpeed: 75, tokenUnit: 'zh', currency: 'CNY', composerIndicatorTone: 'muted', composerIndicatorCompact: true, composerQuota: true, composerQuotaWindow: 'both', composerQuotaHaloTone: 'monochrome', pinOverview: true });
   assert.equal(cleanExport.strippedProxyAuth, false);
   assert.equal(cleanExport.settings.proxyUrl, 'http://127.0.0.1:7897');
   assert.equal(cleanExport.settings.sidebarRunningBeamStyle, 'pulse-outside');
   assert.equal(cleanExport.settings.composerWorkingBeamSpeed, 150);
+  assert.equal(cleanExport.settings.composerWorkingBeamThickness, 60);
   assert.equal(cleanExport.settings.sidebarRunningBeamSpeed, 75);
   assert.equal(cleanExport.settings.tokenUnit, 'zh');
   assert.equal(cleanExport.settings.currency, 'CNY');
@@ -357,6 +458,7 @@ test('stripProxyUrlCredentials and exportSettingsPayload strip proxy auth and ex
   const beamRoundtrip = sanitizeImportedSettings(JSON.stringify({ ...cleanExport, settings: { ...cleanExport.settings, cnyRate: 7.2 } }));
   assert.equal(beamRoundtrip.patch.sidebarRunningBeamStyle, 'pulse-outside');
   assert.equal(beamRoundtrip.patch.composerWorkingBeamSpeed, 150);
+  assert.equal(beamRoundtrip.patch.composerWorkingBeamThickness, 60);
   assert.equal(beamRoundtrip.patch.sidebarRunningBeamSpeed, 75);
   assert.equal(beamRoundtrip.patch.tokenUnit, 'zh');
   assert.equal(beamRoundtrip.patch.currency, 'CNY');
@@ -377,10 +479,10 @@ test('stripProxyUrlCredentials and exportSettingsPayload strip proxy auth and ex
   const beamBadImport = sanitizeImportedSettings({
     format: SETTINGS_EXPORT_FORMAT,
     schemaVersion: 1,
-    settings: { sidebarRunningBeam: true, sidebarRunningBeamStyle: 'invalid-style', composerWorkingBeamSpeed: 10, sidebarRunningBeamSpeed: 250, tokenUnit: 'invalid', currency: 'ZZZ', cnyRate: 7.2, composerIndicatorTone: 'bright', composerQuotaHaloTone: 'rainbow', composerIndicatorCompact: 'yes', composerQuota: 1, composerQuotaWindow: '1d', pinOverview: 'yes' }
+    settings: { sidebarRunningBeam: true, sidebarRunningBeamStyle: 'invalid-style', composerWorkingBeamSpeed: 10, composerWorkingBeamThickness: 10, sidebarRunningBeamSpeed: 250, tokenUnit: 'invalid', currency: 'ZZZ', cnyRate: 7.2, composerIndicatorTone: 'bright', composerQuotaHaloTone: 'rainbow', composerIndicatorCompact: 'yes', composerQuota: 1, composerQuotaWindow: '1d', pinOverview: 'yes' }
   });
   assert.deepEqual(beamBadImport.patch, { sidebarRunningBeam: true });
-  assert.deepEqual(beamBadImport.skippedKeys.sort(), ['cnyRate', 'composerIndicatorCompact', 'composerIndicatorTone', 'composerQuota', 'composerQuotaHaloTone', 'composerQuotaWindow', 'composerWorkingBeamSpeed', 'currency', 'pinOverview', 'sidebarRunningBeamSpeed', 'sidebarRunningBeamStyle', 'tokenUnit']);
+  assert.deepEqual(beamBadImport.skippedKeys.sort(), ['cnyRate', 'composerIndicatorCompact', 'composerIndicatorTone', 'composerQuota', 'composerQuotaHaloTone', 'composerQuotaWindow', 'composerWorkingBeamSpeed', 'composerWorkingBeamThickness', 'currency', 'pinOverview', 'sidebarRunningBeamSpeed', 'sidebarRunningBeamStyle', 'tokenUnit']);
 });
 
 test('sanitizeImportedSettings validates envelope, strips proxy credentials, skips non-portable/unknown/invalid keys, and rejects bad payloads (Issue #88)', () => {
@@ -549,6 +651,12 @@ test('native-host settings.export and settings.import RPCs strip proxy credentia
       return capturedClient.replies.find(r => r.id === id)?.payload;
     };
 
+    const relay = { id: 'relay-search', name: 'Search relay', protocol: 'anthropic', baseUrl: 'https://private-relay.example/v1', apiKey: 'test-provider-secret' };
+    const other = { id: 'relay-other', name: 'Other relay', protocol: 'openai' };
+    const savedRelay = await rpc(6, { method: 'beta.providerSave', provider: { ...relay, enableProviderWebSearch: false } });
+    assert.equal(savedRelay.provider.enableProviderWebSearch, false);
+    assert.equal((await rpc(7, { method: 'beta.providerSave', provider: other })).provider.enableProviderWebSearch, true);
+
     // 1. settings.export returns clean envelope without secrets or non-portable keys
     const exported = await rpc(1, { method: 'settings.export' });
     assert.equal(exported.format, SETTINGS_EXPORT_FORMAT);
@@ -560,6 +668,8 @@ test('native-host settings.export and settings.import RPCs strip proxy credentia
     assert.equal(Object.hasOwn(exported.settings, 'enabled'), false);
     assert.equal(Object.hasOwn(exported.settings, 'multiAccount'), false);
     assert.equal(Object.hasOwn(exported.settings, 'autoSwitchAccount'), false);
+    assert.deepEqual(exported.providerWebSearch, { 'relay-search': false, 'relay-other': true });
+    assert.doesNotMatch(JSON.stringify(exported), /private-relay|test-provider-secret/);
 
     // 2. settings.import applies portable keys atomically, strips proxy auth, preserves local enabled/multiAccount/autoSwitchAccount
     const imported = await rpc(2, {
@@ -625,6 +735,27 @@ test('native-host settings.export and settings.import RPCs strip proxy credentia
     assert.ok(bigImport, 'outer 512 KB guard must reply instead of silently dropping');
     assert.equal(bigImport.errorCode, 'too-large');
     assert.equal(readFileSync(join(dataDir, 'settings.json'), 'utf8'), beforeDisk);
+
+    const providersBefore = await rpc(8, { method: 'beta.providersList' });
+    assert.equal(providersBefore.providers.find(p => p.id === relay.id).enableProviderWebSearch, false);
+    await rpc(9, { method: 'beta.providerSave', provider: { ...relay, enableProviderWebSearch: true } });
+    await rpc(10, { method: 'beta.providerSave', provider: { ...other, enableProviderWebSearch: false } });
+    const restored = await rpc(11, { method: 'settings.import', payload: JSON.stringify({
+      ...exported,
+      settings: {},
+      providerWebSearch: { ...exported.providerWebSearch, 'relay-missing': false }
+    }) });
+    assert.equal(restored.appliedCount, 2);
+    assert.deepEqual(restored.providerWebSearch, exported.providerWebSearch);
+    assert.equal(readFileSync(join(dataDir, 'settings.json'), 'utf8'), beforeDisk);
+    const { providers } = JSON.parse(readFileSync(join(dataDir, 'ai-providers.json'), 'utf8'));
+    assert.deepEqual(Object.fromEntries(providers.map(p => [p.id, p.enableProviderWebSearch])), exported.providerWebSearch);
+    assert.equal(providers.find(p => p.id === relay.id).apiKey, relay.apiKey);
+    const rejected = await rpc(12, { method: 'settings.import', payload: {
+      ...exported, settings: {}, providerWebSearch: { 'relay-missing': false, [relay.id]: 'true' }
+    } });
+    assert.equal(rejected.errorCode, 'no-applicable-settings');
+    assert.deepEqual(JSON.parse(readFileSync(join(dataDir, 'ai-providers.json'), 'utf8')).providers, providers);
   } finally {
     await stop?.();
     globalThis.fetch = originalFetch;
@@ -708,13 +839,13 @@ test('multi-device sync settings validate, normalize SSH hosts, and keep local-o
 });
 
 test('Beta AI settings default off, validate provider::model refs, and keep outbound toggles and model refs non-portable', () => {
-  assert.deepEqual([...THINKING_TRANSLATE_ENGINES], ['free', 'ai']);
+  assert.deepEqual([...THINKING_TRANSLATE_ENGINES], ['auto', 'google', 'microsoft', 'ai']);
   assert.deepEqual([...THINKING_DISPLAY_MODES], ['replace', 'bilingual']);
   assert.deepEqual([...THINKING_TRIGGER_MODES], ['auto', 'manual']);
 
   assert.equal(DEFAULT_SETTINGS.betaThinkingTranslate, false);
   assert.equal(DEFAULT_SETTINGS.betaActivityTranslate, false);
-  assert.equal(DEFAULT_SETTINGS.betaThinkingEngine, 'free');
+  assert.equal(DEFAULT_SETTINGS.betaThinkingEngine, 'google');
   assert.equal(DEFAULT_SETTINGS.betaTranslateTargetLang, '');
   assert.equal(DEFAULT_SETTINGS.betaThinkingDisplay, 'replace');
   assert.equal(DEFAULT_SETTINGS.betaThinkingTrigger, 'auto');
@@ -1808,7 +1939,7 @@ test('Animation frame rate persists and rejects values outside the menu', () => 
 });
 
 test('Issue #228: externalWorkerEffort defaults safely, stays portable, syncs externalCodexEffort, migrates legacy settings, and rejects invalid values', () => {
-  assert.deepEqual([...EXTERNAL_WORKER_EFFORTS], ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+  assert.deepEqual([...EXTERNAL_WORKER_EFFORTS], ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
   assert.equal(DEFAULT_SETTINGS.externalWorkerEffort, '');
   assert.equal(NON_PORTABLE_SETTING_KEYS.has('externalWorkerEffort'), false, 'externalWorkerEffort must be portable');
   assert.equal(NON_PORTABLE_SETTING_KEYS.has('externalCodexEffort'), true, 'externalCodexEffort remains non-portable');
@@ -1829,7 +1960,7 @@ test('Issue #228: externalWorkerEffort defaults safely, stays portable, syncs ex
     assert.equal(migrated.externalCodexEffort, 'xhigh');
 
     // Setting externalWorkerEffort accepts all superset values, trims whitespace, and syncs externalCodexEffort
-    for (const level of ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']) {
+    for (const level of ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']) {
       const updated = store.set({ externalWorkerEffort: `  ${level}  ` });
       assert.equal(updated.externalWorkerEffort, level);
       assert.equal(updated.externalCodexEffort, level);
@@ -2092,6 +2223,22 @@ test('sidebarRunningGroupKeepRead defaults off for existing settings and exports
   }
 });
 
+test('sidebarRunningGroupCompact defaults off, persists, and supports settings export and import', t => {
+  const key = 'sidebarRunningGroupCompact';
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-compact-monitor-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  createSettingsStore(dir).set({ sidebarRunningGroup: true });
+  const store = createSettingsStore(dir);
+  assert.equal(DEFAULT_SETTINGS[key], false);
+  assert.equal(store.get()[key], false);
+  for (const value of ['true', 1, null]) assert.throws(() => store.set({ [key]: value }), /设置/);
+  store.set({ [key]: true });
+  assert.equal(createSettingsStore(dir).get()[key], true);
+  const exported = exportSettingsPayload(store.get());
+  assert.equal(exported.settings[key], true);
+  assert.equal(sanitizeImportedSettings(exported).patch[key], true);
+});
+
 
 test('sidebar title prompt is optional, bounded, trimmed, and non-portable', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-sidebar-title-prompt-'));
@@ -2161,4 +2308,221 @@ test('AI feature effort settings validate separately and reset to auto', t => {
   assert.throws(() => store.set({ betaAiEffort: 'low' }));
   const reset = store.reset();
   for (const key of ['betaAiTranslateEffort', 'betaAiPredictEffort', 'betaAiEnhanceEffort']) assert.equal(reset[key], '');
+});
+
+test('Issue #422: externalAllowModelOverride defaults false, validates booleans, and stays portable across export/import', t => {
+  assert.equal(DEFAULT_SETTINGS.externalAllowModelOverride, false);
+  assert.equal(NON_PORTABLE_SETTING_KEYS.has('externalAllowModelOverride'), false, 'externalAllowModelOverride must be portable');
+
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ext-model-override-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const store = createSettingsStore(dir);
+  assert.equal(store.get().externalAllowModelOverride, false);
+
+  assert.equal(store.set({ externalAllowModelOverride: true }).externalAllowModelOverride, true);
+  assert.equal(createSettingsStore(dir).get().externalAllowModelOverride, true);
+
+  const before = readFileSync(join(dir, 'settings.json'), 'utf8');
+  for (const bad of ['true', 'false', 1, 0, null, {}]) {
+    assert.throws(() => store.set({ externalAllowModelOverride: bad }), /设置/, `expected rejection for ${JSON.stringify(bad)}`);
+  }
+  assert.equal(readFileSync(join(dir, 'settings.json'), 'utf8'), before);
+
+  const exported = exportSettingsPayload(store.get(), { pluginVersion: '2.38.0' });
+  assert.equal(exported.settings.externalAllowModelOverride, true);
+
+  const importedGood = sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { externalAllowModelOverride: true }
+  });
+  assert.deepEqual(importedGood.patch, { externalAllowModelOverride: true });
+
+  const importedBad = sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { externalAllowModelOverride: 'yes', compact: false }
+  });
+  assert.deepEqual(importedBad.patch, { compact: false });
+  assert.deepEqual(importedBad.skippedKeys, ['externalAllowModelOverride']);
+
+  assert.equal(store.reset().externalAllowModelOverride, false);
+  assert.equal(createSettingsStore(dir).get().externalAllowModelOverride, false);
+});
+
+test('Issue #447: composerHideVoiceButton defaults false, validates booleans, and stays portable across export/import', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-hide-voice-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createSettingsStore(dir);
+  assert.equal(DEFAULT_SETTINGS.composerHideVoiceButton, false);
+  assert.equal(store.get().composerHideVoiceButton, false);
+  assert.equal(store.set({ composerHideVoiceButton: true }).composerHideVoiceButton, true);
+  assert.equal(createSettingsStore(dir).get().composerHideVoiceButton, true);
+  assert.throws(() => store.set({ composerHideVoiceButton: 'yes' }), /设置/);
+  const exported = exportSettingsPayload(store.get(), { pluginVersion: '2.38.0' });
+  assert.equal(exported.settings.composerHideVoiceButton, true);
+  const imported = sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { composerHideVoiceButton: true }
+  });
+  assert.deepEqual(imported.patch, { composerHideVoiceButton: true });
+  assert.equal(store.reset().composerHideVoiceButton, false);
+});
+
+test('Issue #470: localizeHostUi defaults true, validates booleans, stays portable across export/import, and decouples host UI from Powertools/translation language', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-localize-host-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createSettingsStore(dir);
+  assert.equal(DEFAULT_SETTINGS.localizeHostUi, true);
+  assert.equal(store.get().localizeHostUi, true);
+  assert.equal(store.set({ language: 'zh-CN', localizeHostUi: false }).localizeHostUi, false);
+  assert.equal(createSettingsStore(dir).get().localizeHostUi, false);
+
+  const before = readFileSync(join(dir, 'settings.json'), 'utf8');
+  for (const bad of ['true', 'false', 1, 0, null, {}]) {
+    assert.throws(() => store.set({ localizeHostUi: bad }), /设置/);
+  }
+  assert.equal(readFileSync(join(dir, 'settings.json'), 'utf8'), before);
+
+  assert.equal(resolveHostUiLanguage({ enabled: true, language: 'zh-CN', localizeHostUi: true }), 'zh-CN');
+  assert.equal(resolveHostUiLanguage({ enabled: true, language: 'zh-CN', localizeHostUi: false }), 'en');
+  assert.equal(resolveHostUiLanguage({ enabled: false, language: 'zh-CN', localizeHostUi: true }), 'en');
+  assert.equal(resolveTranslateTargetLang({ language: 'zh-CN', localizeHostUi: false, betaTranslateTargetLang: '' }), 'zh-CN');
+  assert.equal(resolveTranslateTargetLang({ language: 'en', localizeHostUi: false, betaTranslateTargetLang: 'zh-CN' }), 'zh-CN');
+
+  const exported = exportSettingsPayload(store.get(), { pluginVersion: '2.38.0' });
+  assert.equal(exported.settings.localizeHostUi, false);
+  const imported = sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { localizeHostUi: false }
+  });
+  assert.deepEqual(imported.patch, { localizeHostUi: false });
+  assert.equal(store.reset().localizeHostUi, true);
+});
+
+test('externalAcpQuotaEmails defaults frozen empty, rejects prototype keys and invalid values, and stays non-portable', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-ext-quota-emails-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  assert.equal(Object.isFrozen(DEFAULT_SETTINGS.externalAcpQuotaEmails), true);
+  const store = createSettingsStore(dir);
+  assert.deepEqual(store.get().externalAcpQuotaEmails, {});
+
+  const saved = store.set({
+    externalAcpQuotaEmails: {
+      'acp-222222222222': '  Alice@Example.com  ',
+      'acp-111111111111': '__NONE__',
+      'acp-333333333333': ''
+    }
+  });
+  assert.deepEqual(saved.externalAcpQuotaEmails, {
+    'acp-111111111111': '__none__',
+    'acp-222222222222': 'alice@example.com'
+  });
+
+  const before = readFileSync(join(dir, 'settings.json'), 'utf8');
+  const protoPayload = JSON.parse('{"__proto__":"alice@example.com","constructor":"alice@example.com"}');
+  for (const bad of [null, [], new Map(), { 'bad id!': 'alice@example.com' }, { 'acp-1': 'no-at-sign' }, { 'acp-1': 'a b@example.com' }, protoPayload]) {
+    assert.throws(() => store.set({ externalAcpQuotaEmails: bad }), /设置/);
+  }
+  assert.equal(readFileSync(join(dir, 'settings.json'), 'utf8'), before);
+
+  const exported = exportSettingsPayload(store.get(), { pluginVersion: '2.38.0' });
+  assert.equal(Object.hasOwn(exported.settings, 'externalAcpQuotaEmails'), false);
+  const imported = sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { compact: false, externalAcpQuotaEmails: { 'acp-111111111111': '__none__' } }
+  });
+  assert.deepEqual(imported.patch, { compact: false });
+  assert.equal(imported.skippedKeys.includes('externalAcpQuotaEmails'), true);
+
+  assert.deepEqual(store.reset().externalAcpQuotaEmails, {});
+});
+
+test('fileRevealClickModifier defaults off, validates modifiers, and stays portable across export/import', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-reveal-click-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createSettingsStore(dir);
+  assert.deepEqual([...FILE_REVEAL_CLICK_MODIFIERS], ['off', 'alt', 'shift', 'alt+shift', 'mod+shift']);
+  assert.equal(DEFAULT_SETTINGS.fileRevealClickModifier, 'off');
+  assert.equal(NON_PORTABLE_SETTING_KEYS.has('fileRevealClickModifier'), false);
+  assert.equal(store.get().fileRevealClickModifier, 'off');
+
+  for (const mod of FILE_REVEAL_CLICK_MODIFIERS) {
+    assert.equal(store.set({ fileRevealClickModifier: mod }).fileRevealClickModifier, mod);
+    assert.equal(createSettingsStore(dir).get().fileRevealClickModifier, mod);
+  }
+  store.set({ fileRevealClickModifier: 'alt' });
+  const before = readFileSync(join(dir, 'settings.json'), 'utf8');
+  for (const bad of ['', 'ctrl', 'meta', 'cmd', 'option', true, false, 1, null, {}]) {
+    assert.throws(() => store.set({ fileRevealClickModifier: bad }), /设置/);
+  }
+  assert.equal(readFileSync(join(dir, 'settings.json'), 'utf8'), before);
+
+  const exported = exportSettingsPayload(store.get(), { pluginVersion: '2.38.0' });
+  assert.equal(exported.settings.fileRevealClickModifier, 'alt');
+  const imported = sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { fileRevealClickModifier: 'alt+shift' }
+  });
+  assert.deepEqual(imported.patch, { fileRevealClickModifier: 'alt+shift' });
+  const badImport = sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { compact: true, fileRevealClickModifier: 'ctrl' }
+  });
+  assert.deepEqual(badImport.patch, { compact: true });
+  assert.deepEqual(badImport.skippedKeys, ['fileRevealClickModifier']);
+  assert.equal(store.reset().fileRevealClickModifier, 'off');
+});
+
+test('Issue #534: a BOM-prefixed settings file is read instead of being reset to defaults', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-settings-534-bom-'));
+  try {
+    writeFileSync(join(directory, 'settings.json'), '﻿' + JSON.stringify({ promptManager: false, localHtmlPreview: true }), 'utf8');
+    const settings = createSettingsStore(directory);
+    assert.equal(settings.get().promptManager, false);
+    settings.set({ localHtmlPreview: false });
+    const saved = JSON.parse(readFileSync(join(directory, 'settings.json'), 'utf8'));
+    assert.equal(saved.promptManager, false, 'unrelated saved values must survive the next save');
+    assert.equal(saved.localHtmlPreview, false);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('Issue #534: a corrupt settings file falls back to the last backup and is preserved before overwrite', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-settings-534-corrupt-'));
+  try {
+    const first = createSettingsStore(directory);
+    first.set({ promptManager: false });
+    writeFileSync(join(directory, 'settings.json'), '{"promptManager": fal', 'utf8');
+    const settings = createSettingsStore(directory);
+    assert.equal(settings.get().promptManager, false, 'backup copy is used while the main file is corrupt');
+    settings.set({ localHtmlPreview: true });
+    const saved = JSON.parse(readFileSync(join(directory, 'settings.json'), 'utf8'));
+    assert.equal(saved.promptManager, false);
+    assert.equal(saved.localHtmlPreview, true);
+    const preserved = readdirSync(directory).filter(name => name.startsWith('settings.json.corrupt-'));
+    assert.equal(preserved.length, 1);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('Issue #534: an unreadable settings file never gets overwritten with defaults', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-settings-534-unreadable-'));
+  try {
+    // A directory at the settings path makes every read fail with a non-ENOENT error.
+    mkdirSync(join(directory, 'settings.json'));
+    const settings = createSettingsStore(directory);
+    assert.equal(settings.get().enabled, DEFAULT_SETTINGS.enabled);
+    assert.throws(() => settings.set({ promptManager: false }));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

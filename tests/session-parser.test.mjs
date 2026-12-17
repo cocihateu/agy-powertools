@@ -12,7 +12,10 @@ import {
   formatConversationMarkdown,
   listRecentConversations,
   parseSessionData,
+  parseTurnToolDetails,
+  readCompletedIntentTurn,
   resolveIntentTurns,
+  sessionFileSnapshot,
   wrapCodeFence
 } from '../lib/session-parser.mjs';
 import { readDatabase } from '../lib/database.mjs';
@@ -79,6 +82,132 @@ test('incremental transcript reads recover split UTF-8, short reads and truncati
 
   writeFileSync(transcript, line(0, '改写后的会话'));
   assert.deepEqual(parse().turns.map(t => t.promptTitle), ['改写后的会话']);
+});
+
+function rollbackFixture(t) {
+  const appDataDir = mkdtempSync(join(tmpdir(), 'agy-session-rollback-'));
+  t.after(() => rmSync(appDataDir, { recursive: true, force: true }));
+  const id = 'rollback';
+  const logs = join(appDataDir, 'brain', id, '.system_generated', 'logs');
+  mkdirSync(logs, { recursive: true });
+  const transcript = join(logs, 'transcript.jsonl');
+  const fullTranscript = join(logs, 'transcript_full.jsonl');
+  const options = { appDataDir, includeSessions: false };
+  const jsonl = steps => steps.map(step => JSON.stringify(step)).join('\n') + '\n';
+  return { id, transcript, fullTranscript, options, jsonl };
+}
+
+test('Issue #561: in-place edit replaces obsolete turns in cached and supplied transcripts', t => {
+  const { id, transcript, options, jsonl } = rollbackFixture(t);
+  const mockSteps = [
+    { type: 'USER_INPUT', step_index: 0, content: 'Turn 1' },
+    { type: 'PLANNER_RESPONSE', step_index: 1, content: 'ok' },
+    { type: 'USER_INPUT', step_index: 5, content: 'Turn 2' },
+    { type: 'PLANNER_RESPONSE', step_index: 6, content: 'ok' },
+    { type: 'USER_INPUT', step_index: 10, content: 'Turn 3 (obsolete)' },
+    { type: 'PLANNER_RESPONSE', step_index: 11, content: 'old' },
+    { type: 'USER_INPUT', step_index: 15, content: 'Turn 4 (obsolete)' },
+    { type: 'PLANNER_RESPONSE', step_index: 16, content: 'old' },
+    { type: 'USER_INPUT', step_index: 10, content: 'Turn 3 (edited)' },
+    { type: 'PLANNER_RESPONSE', step_index: 11, content: 'new' },
+    { type: 'USER_INPUT', step_index: 15, content: 'Turn 4 (current)' },
+    { type: 'PLANNER_RESPONSE', step_index: 16, content: 'ok' },
+    { type: 'USER_INPUT', step_index: 20, content: 'Turn 5 (current)' },
+    { type: 'PLANNER_RESPONSE', step_index: 21, content: 'ok' }
+  ];
+  writeFileSync(transcript, jsonl(mockSteps.slice(0, 8)));
+  assert.equal(parseSessionData(id, options).turns.length, 4);
+  appendFileSync(transcript, jsonl(mockSteps.slice(8)));
+
+  const expected = [
+    [1, 0, 1, 'Turn 1'],
+    [2, 5, 6, 'Turn 2'],
+    [3, 10, 11, 'Turn 3 (edited)'],
+    [4, 15, 16, 'Turn 4 (current)'],
+    [5, 20, 21, 'Turn 5 (current)']
+  ];
+  for (const data of [parseSessionData(id, options), parseSessionData(id, { ...options, transcriptSteps: mockSteps })]) {
+    assert.deepEqual(data.turns.map(turn => [turn.turnNumber, turn.stepIndexStart, turn.stepIndexEnd, turn.prompt]), expected);
+    assert.equal(data.telemetry.stepCount, 10);
+  }
+});
+
+test('Issue #561: rollback to the first turn drops later indices from snapshots, exports and intent tails', async t => {
+  const { id, transcript, fullTranscript, options, jsonl } = rollbackFixture(t);
+  const current = [
+    { type: 'USER_INPUT', step_index: 0, content: 'Restart here' },
+    { type: 'PLANNER_RESPONSE', step_index: 1, content: 'Current reply' }
+  ];
+  const steps = [
+    { type: 'USER_INPUT', step_index: 0, content: 'Abandoned start' },
+    { type: 'PLANNER_RESPONSE', step_index: 1, content: 'x'.repeat(256 * 1024) },
+    { type: 'USER_INPUT', step_index: 5, content: 'Abandoned follow-up' },
+    { type: 'ERROR_MESSAGE', step_index: 6, content: 'Abandoned error' },
+    ...current
+  ];
+  writeFileSync(transcript, jsonl(steps));
+  writeFileSync(fullTranscript, jsonl(steps));
+
+  const data = parseSessionData(id, options);
+  assert.deepEqual(data.turns.map(turn => turn.prompt), ['Restart here']);
+  assert.deepEqual(data.errors, []);
+  assert.equal(fs.readFileSync(exportTranscript(id, 1, options).rawSnapshotPath, 'utf8'), jsonl(current));
+  const markdown = exportConversationMarkdown(id, options);
+  assert.equal(markdown.turnCount, 1);
+  assert.doesNotMatch(markdown.markdown, /Abandoned/);
+
+  const turns = [{ user: 'Restart here', assistant: 'Current reply', stepIndex: 0 }];
+  assert.deepEqual(await resolveIntentTurns(id, [], options.appDataDir), turns);
+  assert.deepEqual((await readCompletedIntentTurn(id, options.appDataDir, { minStepCount: 2 })).turns, turns);
+  assert.equal(await readCompletedIntentTurn(id, options.appDataDir, { minStepCount: 3 }), null);
+});
+
+test('Issue #561: hydration and tool details respect rollback within a turn', t => {
+  const { id, transcript, fullTranscript, options, jsonl } = rollbackFixture(t);
+  const prompt = { type: 'USER_INPUT', step_index: 0, content: 'Check the files' };
+  const planner = (step_index, content, path) => ({
+    type: 'PLANNER_RESPONSE', step_index, content, tool_calls: [{ name: 'read_file', args: { Path: path } }]
+  });
+  const old = [
+    prompt,
+    planner(2, 'Obsolete reply', 'obsolete.txt'),
+    { type: 'USER_INPUT', step_index: 5, content: 'Abandoned follow-up' },
+    planner(6, 'Obsolete follow-up reply', 'abandoned.txt')
+  ];
+  const rollback = { type: 'GENERIC', step_index: 1, content: 'Restarted' };
+  const current = planner(2, 'Untruncated current reply', 'current.txt');
+  const steps = [...old, rollback, { ...current, content: 'Current...', truncated_fields: ['content'] }];
+  writeFileSync(transcript, jsonl(steps));
+  writeFileSync(fullTranscript, jsonl([...old, rollback, current]));
+
+  const data = parseSessionData(id, { ...options, includeTranscriptContent: true });
+  assert.deepEqual(data.turns.map(turn => turn.assistantMessages), [['Untruncated current reply']]);
+  const markdown = exportConversationMarkdown(id, options);
+  assert.match(markdown.markdown, /Untruncated current reply/);
+  assert.doesNotMatch(markdown.markdown, /Obsolete/);
+  for (const detailOptions of [options, { ...options, transcriptSteps: steps }]) {
+    const details = parseTurnToolDetails(id, 0, detailOptions);
+    assert.equal(details.toolCount, 1);
+    assert.deepEqual(details.toolGroups.flatMap(group => group.items.map(item => item.itemLabel)), ['current.txt']);
+    assert.equal(parseTurnToolDetails(id, 5, detailOptions).toolCount, 0);
+  }
+});
+
+test('Issue #561: a transcript with increasing, sparse indices keeps every turn and step', t => {
+  const { id, transcript, options, jsonl } = rollbackFixture(t);
+  const steps = [
+    { type: 'USER_INPUT', step_index: 0, content: 'First prompt' },
+    { type: 'PLANNER_RESPONSE', step_index: 1, content: 'First reply' },
+    { type: 'USER_INPUT', step_index: 5, content: 'Second prompt' },
+    { type: 'PLANNER_RESPONSE', step_index: 9, content: 'Second reply' }
+  ];
+  writeFileSync(transcript, jsonl(steps));
+  const data = parseSessionData(id, options);
+  assert.deepEqual(data.turns.map(turn => [turn.prompt, turn.assistantPreview]), [
+    ['First prompt', 'First reply'], ['Second prompt', 'Second reply']
+  ]);
+  assert.equal(data.telemetry.stepCount, steps.length);
+  assert.equal(fs.readFileSync(exportTranscript(id, undefined, options).rawSnapshotPath, 'utf8'), jsonl(steps));
 });
 
 test('conversation titles scan the 64 KiB head and fall back when the first user line crosses it', t => {
@@ -227,8 +356,10 @@ function fixture(t, steps, seed, { withPayload = false } = {}) {
     })).join('\n'));
     return parseSessionData('compact', { appDataDir: root, includeSessions: false, execution });
   };
+  const dbFile = join(root, 'conversations', 'compact.db');
+  let dbStamp = Date.now();
   const write = (seed, init = false) => {
-    const db = new DatabaseSync(join(root, 'conversations', 'compact.db'));
+    const db = new DatabaseSync(dbFile);
     try {
       if (init) {
         db.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);');
@@ -262,11 +393,39 @@ function fixture(t, steps, seed, { withPayload = false } = {}) {
       seed({ chat, checkpoint, contextGen, checkpointSummary, stepTiming });
     } finally {
       db.close();
+      // Advance mtime explicitly so rapid SQLite rewrites within one Windows NTFS timer tick invalidate readDatabase cache.
+      dbStamp += 1000;
+      utimesSync(dbFile, new Date(dbStamp), new Date(dbStamp));
     }
   };
   write(seed, true);
   return Object.assign(parse, { write });
 }
+
+test('model selections keep dotted versions and stop before trailing prompt text', t => {
+  const parsed = fixture(t, [
+    [0, 'USER_INPUT', 'User changed setting `Model Selection` from Gemini 3.5 Flash to Gemini 3.1 Pro (High). Check this.\nMore text.'],
+    [1, 'PLANNER_RESPONSE', 'reply'],
+    [2, 'USER_INPUT', 'follow-up']
+  ], () => {})();
+  const model = 'Gemini 3.1 Pro (High)';
+  assert.equal(parsed.modelName, model);
+  assert.deepEqual(parsed.turns.map(turn => turn.models), [[model], [model]]);
+  assert.equal(parsed.turns[0].shortModel, '3.1 Pro');
+});
+
+test('later model changes do not relabel earlier turns or override step and database evidence', t => {
+  const parsed = fixture(t, [
+    [0, 'USER_INPUT', 'before any selection'], [1, 'PLANNER_RESPONSE', 'reply'],
+    [2, 'USER_INPUT', 'User changed setting `Model Selection` from Automatic to Gemini 4 Neon (High).'],
+    [3, 'PLANNER_RESPONSE', 'reply'],
+    [4, 'USER_INPUT', '<SYSTEM>User changed setting `Model Selection` from Gemini 4 Neon (High) to Claude Opus 5.5 (Thinking).</SYSTEM>'],
+    [5, 'PLANNER_RESPONSE', 'reply'],
+    [6, 'USER_INPUT', 'step evidence'], [7, 'PLANNER_RESPONSE', 'reply', hydrogen],
+    [8, 'USER_INPUT', 'database evidence'], [9, 'PLANNER_RESPONSE', 'reply', hydrogen]
+  ], ({ chat }) => chat(9, neon))();
+  assert.deepEqual(parsed.turns.map(turn => turn.modelName), ['', neon, 'Claude Opus 5.5 (Thinking)', hydrogen, neon]);
+});
 
 test('session token totals use SQLite requests, including unnamed input-only and cache-only generations', t => {
   const steps = [
@@ -338,8 +497,22 @@ test('session model time includes non-streamed generations and checkpoints, with
   })();
   const { modelTimeMs, generationTimeMs, timedOutputTokens, tps, avgTtftMs } = parsed.telemetry;
   assert.deepEqual({ modelTimeMs, generationTimeMs, timedOutputTokens, tps, avgTtftMs }, {
-    modelTimeMs: 28000, generationTimeMs: 6000, timedOutputTokens: 300, tps: 50, avgTtftMs: 2000
+    modelTimeMs: 28000, generationTimeMs: 4000, timedOutputTokens: 200, tps: 50, avgTtftMs: 2000
   });
+});
+
+test('session average and peak speed use the same samples when a short stream is faster', t => {
+  const parsed = fixture(t, [
+    [0, 'USER_INPUT', 'prompt'],
+    [1, 'PLANNER_RESPONSE', 'reply']
+  ], ({ contextGen }) => {
+    contextGen(1, { refs: [1], usage: [uint(3, 400)], ttft: 2, stream: 4 });
+    contextGen(2, { usage: [uint(3, 400)], ttft: 2, stream: 1 });
+  })();
+  assert.deepEqual(parsed.requests.map(r => r.tps), [100, 400]);
+  assert.equal(parsed.telemetry.latestTps, 400);
+  assert.equal(parsed.telemetry.peakTps, 100);
+  assert.equal(parsed.telemetry.tps, 100);
 });
 
 test('pure /compact owns multiple checkpoint requests at inclusive bounds and keeps its fee after the next turn', t => {
@@ -380,9 +553,9 @@ test('pure /compact owns multiple checkpoint requests at inclusive bounds and ke
   }
   closeTo(standard.turns[1].costUsd, 2 * cp + fallbackCp);
   closeTo(standard.costUsd, 2 * chat + 6 * cp + fallbackCp);
-  const promo = pricedSession(parsed, rates, { pricingMode: 'promo' });
-  closeTo(promo.turns[1].costUsd, cp + fallbackCp);
-  closeTo(promo.costUsd, 2 * chat + 3 * cp + fallbackCp);
+  const legacyPromo = pricedSession(parsed, rates, { pricingMode: 'promo' });
+  closeTo(legacyPromo.turns[1].costUsd, 2 * cp + fallbackCp);
+  closeTo(legacyPromo.costUsd, 2 * chat + 6 * cp + fallbackCp);
   const beforeNext = parse(4);
   closeTo(pricedSession(beforeNext, rates, {}).turns[1].costUsd, standard.turns[1].costUsd);
   assert.equal(beforeNext.turns[1].status, 'complete');
@@ -839,9 +1012,6 @@ test('SQLite step timings and established capacity fill missing remote generatio
 });
 
 test('intent transcript tail supersedes stale virtualized turns and falls back safely', async t => {
-  // macOS exposes /var through a system symlink. Use the physical test root so
-  // the test exercises transcript handling, while the explicit symlink rejection
-  // cases below still verify the production containment checks unchanged.
   const root = fs.realpathSync(mkdtempSync(join(tmpdir(), 'agy-intent-tail-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const logs = join(root, 'brain', 'intent', '.system_generated', 'logs');
@@ -983,4 +1153,238 @@ test('Issue #389: completed blocking notify_user turns resolve to complete on di
     { step_index: 2, type: 'GENERIC', content: 'Delivered' }
   ]);
   assert.equal(nonBlocking.turns.at(-1).status, 'running');
+});
+
+test('parseSessionData and reusable sessionFileSnapshot with includeToolDetails:false omit bulky tool payloads while preserving counts/progress, and parseTurnToolDetails loads single-turn toolGroups on demand', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-slim-tools-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cid = 'conv-slim-tools';
+  const logs = join(dir, 'brain', cid, '.system_generated', 'logs');
+  mkdirSync(logs, { recursive: true });
+  const bigOutput = 'Created At: 2026-12-06T10:00:00Z\nCompleted At: 2026-12-06T10:00:02Z\n' + 'X'.repeat(4000);
+  const steps = [
+    { step_index: 0, type: 'USER_INPUT', created_at: '2026-12-06T10:00:00Z', content: 'Turn 1 prompt' },
+    {
+      step_index: 1, type: 'PLANNER_RESPONSE', created_at: '2026-12-06T10:00:00Z',
+      content: 'Running command',
+      tool_calls: [
+        { name: 'run_command', args: { CommandLine: 'echo hi', toolSummary: 'Echo hi' } },
+        { name: 'write_file', args: { Path: '/repo/a.js', Content: 'Y'.repeat(5000) } }
+      ]
+    },
+    { step_index: 2, type: 'GENERIC', content: bigOutput },
+    { step_index: 3, type: 'GENERIC', content: 'Created At: 2026-12-06T10:00:03Z\nCompleted At: 2026-12-06T10:00:04Z\nWrote file' },
+    { step_index: 4, type: 'PLANNER_RESPONSE', created_at: '2026-12-06T10:00:05Z', content: 'Turn 1 done' },
+    { step_index: 5, type: 'USER_INPUT', created_at: '2026-12-06T10:01:00Z', content: 'Turn 2 prompt' },
+    {
+      step_index: 6, type: 'PLANNER_RESPONSE', created_at: '2026-12-06T10:01:01Z',
+      content: '',
+      tool_calls: [
+        { name: 'read_file', args: { Path: '/repo/b1.js' } },
+        { name: 'read_file', args: { Path: '/repo/b2.js' } },
+        { name: 'read_file', args: { Path: '/repo/b3.js' } },
+        { name: 'read_file', args: { Path: '/repo/b4.js' } },
+        { name: 'read_file', args: { Path: '/repo/b5.js' } }
+      ]
+    },
+    { step_index: 7, type: 'GENERIC', content: 'Created At: 2026-12-06T10:01:01Z\nCompleted At: 2026-12-06T10:01:02Z\nbody1' },
+    { step_index: 8, type: 'GENERIC', content: 'Created At: 2026-12-06T10:01:02Z\nCompleted At: 2026-12-06T10:01:03Z\nbody2' },
+    { step_index: 9, type: 'GENERIC', content: 'Created At: 2026-12-06T10:01:03Z\nCompleted At: 2026-12-06T10:01:04Z\nbody3' },
+    { step_index: 10, type: 'GENERIC', content: 'Created At: 2026-12-06T10:01:04Z\nCompleted At: 2026-12-06T10:01:05Z\nbody4' },
+    { step_index: 11, type: 'GENERIC', content: 'Created At: 2026-12-06T10:01:05Z\nCompleted At: 2026-12-06T10:01:06Z\nbody5' }
+  ];
+  writeFileSync(join(logs, 'transcript.jsonl'), steps.map(s => JSON.stringify(s)).join('\n') + '\n');
+
+  const full = parseSessionData(cid, { includeSessions: false, strict: true, includeToolDetails: true, appDataDir: dir });
+  const slimSnap = sessionFileSnapshot(cid, { includeSessions: false, strict: true, includeToolDetails: false, appDataDir: dir });
+  const slim1 = slimSnap(null);
+  const slim2 = slimSnap({ conversationId: cid, status: 2, turnStartStepIndex: 5 });
+
+  for (const slim of [slim1, slim2]) {
+    assert.deepEqual(slim.telemetry, full.telemetry);
+    assert.equal(slim.turns.length, 2);
+    assert.equal(slim.turns[0].toolCallCount, 2);
+    assert.equal(slim.turns[1].toolCallCount, 5);
+    assert.deepEqual(slim.turns[0].toolCalls, []);
+    assert.deepEqual(slim.turns[0].toolGroups, []);
+    assert.deepEqual(slim.turns[1].toolCalls, []);
+    assert.deepEqual(slim.turns[1].toolGroups, []);
+    assert.equal(slim.progress.toolCount, 5);
+    assert.deepEqual(slim.progress.recentActivity, full.progress.recentActivity);
+  }
+  assert.equal(slim1.progress.status, full.progress.status);
+  assert.equal(slim1.progress.phase, full.progress.phase);
+
+  const details0 = parseTurnToolDetails(cid, 0, { appDataDir: dir });
+  assert.equal(details0.ok, true);
+  assert.equal(details0.toolCount, 2);
+  assert.deepEqual(details0.toolGroups, full.turns[0].toolGroups);
+
+  const details1 = parseTurnToolDetails(cid, 5, { appDataDir: dir });
+  assert.equal(details1.ok, true);
+  assert.equal(details1.toolCount, 5);
+  assert.deepEqual(details1.toolGroups, full.turns[1].toolGroups);
+
+  const missing = parseTurnToolDetails(cid, 999, { appDataDir: dir });
+  assert.equal(missing.toolCount, 0);
+  assert.deepEqual(missing.toolGroups, []);
+
+  assert.throws(() => parseTurnToolDetails('../bad', 0, { appDataDir: dir }), /无效的会话 ID/);
+  assert.throws(() => parseTurnToolDetails(cid, -1, { appDataDir: dir }), /无效的轮次起始索引/);
+
+  // Verify parseTurnToolDetails refuses a symlinked transcript file
+  const linkCid = 'conv-symlink-guard';
+  const linkLogs = join(dir, 'brain', linkCid, '.system_generated', 'logs');
+  mkdirSync(linkLogs, { recursive: true });
+  const outside = join(dir, 'outside.jsonl');
+  writeFileSync(outside, [
+    JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'secret' }),
+    JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', content: '', tool_calls: [{ name: 'read_file', args: { Path: '/etc/secret' } }] }),
+    JSON.stringify({ step_index: 2, type: 'GENERIC', content: 'sensitive output' })
+  ].join('\n') + '\n');
+  const linkedTranscript = join(linkLogs, 'transcript.jsonl');
+  try {
+    fs.symlinkSync(outside, linkedTranscript, 'file');
+  } catch (error) {
+    if (!['EPERM', 'EACCES'].includes(error.code)) throw error;
+    t.diagnostic('File symlinks unavailable on this host');
+  }
+  if (fs.existsSync(linkedTranscript)) {
+    const res = parseTurnToolDetails(linkCid, 0, { appDataDir: dir });
+    assert.equal(res.toolCount, 0);
+    assert.deepEqual(res.toolGroups, []);
+    fs.unlinkSync(linkedTranscript);
+  }
+});
+
+test('Issue #458: resolveIntentTurns matches Markdown-formatted transcript replies against rendered DOM text without weakening mismatch guards', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-intent-458-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const logs = join(root, 'brain', 'intent-md', '.system_generated', 'logs');
+  mkdirSync(logs, { recursive: true });
+  const user = '帮我修复配置并总结改动';
+  const markdownReply = [
+    '### 总结',
+    '',
+    '- 修改了 `lib/session-parser.mjs` 中的 **matchesIntentReply**，保留 `snake_case_name` 标识符。',
+    '- 查看 [文档](https://example.com/docs) 并验证 `npm test`。',
+    '',
+    '| 文件 | 状态 |',
+    '| --- | --- |',
+    '| parser.mjs | 已完成 |',
+    '',
+    '```js',
+    'const ok = true;',
+    '```'
+  ].join('\n');
+  writeFileSync(join(logs, 'transcript.jsonl'), [
+    { step_index: 4, type: 'USER_INPUT', content: user },
+    { step_index: 5, type: 'PLANNER_RESPONSE', content: markdownReply }
+  ].map(s => JSON.stringify(s)).join('\n'));
+  const expected = [{ user, assistant: markdownReply, stepIndex: 4 }];
+
+  const renderedPlain = '总结\n修改了 lib/session-parser.mjs 中的 matchesIntentReply，保留 snake_case_name 标识符。\n查看 文档 并验证 npm test。\n文件\n状态\nparser.mjs\n已完成\nconst ok = true;';
+  const renderedWithFenceLang = '总结\n修改了 lib/session-parser.mjs 中的 matchesIntentReply，保留 snake_case_name 标识符。\n查看 文档 并验证 npm test。\n文件\n状态\nparser.mjs\n已完成\njs\nconst ok = true;';
+  const renderedCjkSpacing = '总结\n修改了lib/session-parser.mjs中的matchesIntentReply，保留snake_case_name标识符。\n查看文档并验证npm test。\n文件\n状态\nparser.mjs\n已完成\nconst ok = true;';
+  const renderedHeadTail = '总结\n修改了 lib/session-parser.mjs 中的 matchesIntentReply\n...\nconst ok = true;';
+  const renderedWithPreTool = `先检查一下文件。\n\n${renderedPlain}`;
+
+  for (const assistant of [renderedPlain, renderedWithFenceLang, renderedCjkSpacing, renderedHeadTail, renderedWithPreTool]) {
+    assert.deepEqual(await resolveIntentTurns('intent-md', [{ user, assistant, stepIndex: 4 }], root), expected, assistant);
+  }
+
+  // Negative guards still reject mismatched replies
+  const wrongDom = [{ user, assistant: '总结\n完全不相关的回复。\n...\nconst ok = true;', stepIndex: 4 }];
+  assert.strictEqual(await resolveIntentTurns('intent-md', wrongDom, root), wrongDom);
+});
+
+test('buildSessionSnapshot requires a matching SQLite tool call ID before transcript flushes GENERIC results', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-inflight-tool-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cid = 'conv-inflight';
+  const logs = join(dir, 'brain', cid, '.system_generated', 'logs');
+  mkdirSync(logs, { recursive: true });
+  mkdirSync(join(dir, 'conversations'), { recursive: true });
+
+  writeFileSync(join(logs, 'transcript.jsonl'), [
+    { step_index: 0, type: 'USER_INPUT', content: 'run tests' },
+    {
+      step_index: 1,
+      type: 'PLANNER_RESPONSE',
+      content: '',
+      tool_calls: [
+        { name: 'update_focus', args: { focus: '"Running verification checks"' } },
+        { name: 'run_command', args: { CommandLine: 'npm test', toolSummary: 'Run test suite' } }
+      ]
+    },
+    { step_index: 2, type: 'GENERIC', content: 'OK' }
+  ].map(s => JSON.stringify(s)).join('\n') + '\n');
+
+  const startedAt = seconds => field(32, uint(1, epoch + seconds));
+  const db = new DatabaseSync(join(dir, 'conversations', `${cid}.db`));
+  db.exec('CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);');
+  db.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB);');
+  const insertStep = db.prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)');
+  insertStep.run(0, 14, 3, pack(time(0), end(1)));
+  insertStep.run(1, 15, 3, pack(time(1), end(2)));
+  const toolCall = (id, name) => pack(field(1, id), field(2, name));
+  db.prepare('UPDATE steps SET step_payload = ? WHERE idx = 1').run(field(20, pack(
+    field(7, toolCall('focus-call', 'update_focus')),
+    field(7, toolCall('command-call', 'run_command'))
+  )));
+  insertStep.run(2, 132, 3, pack(time(2), startedAt(2), end(3), field(4, toolCall('focus-call', 'update_focus'))));
+  // Step 3 (run_command) is currently running in DB (startedMs set, completedMs absent) and not yet in transcript.jsonl
+  insertStep.run(3, 132, 2, pack(time(2), startedAt(3), field(4, toolCall('command-call', 'run_command'))));
+
+  const snap = parseSessionData(cid, { includeSessions: false, strict: true, includeToolDetails: false, appDataDir: dir });
+  assert.equal(snap.progress.status, 'running');
+  assert.equal(snap.progress.focus, 'Running verification checks');
+  assert.equal(snap.progress.phase, 'tool');
+  assert.equal(snap.progress.phaseDetail, 'Run test suite');
+  assert.equal(snap.progress.recentActivity.length, 2);
+  assert.equal(snap.progress.recentActivity[0].status, 'complete');
+  assert.equal(snap.progress.recentActivity[1].status, 'running');
+  assert.equal(snap.progress.recentActivity[1].label, 'Run test suite');
+  assert.equal(snap.progress.phaseStartedAtMs, (epoch + 3) * 1000);
+
+  // An adjacent tool of the same name can still belong to another planner response.
+  db.prepare('UPDATE steps SET metadata = ? WHERE idx = 3')
+    .run(pack(time(2), startedAt(4), field(4, toolCall('unrelated-command', 'run_command'))));
+  db.close();
+  readDatabase(dir, cid, { force: true });
+  const unrelated = parseSessionData(cid, { includeSessions: false, strict: true, includeToolDetails: false, appDataDir: dir });
+  assert.equal(unrelated.progress.recentActivity[1].status, 'recorded');
+  assert.notEqual(unrelated.progress.phaseStartedAtMs, (epoch + 4) * 1000);
+});
+
+test('progress keeps a long-running parallel call visible beyond the four newest calls', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-progress-trail-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cid = 'parallel';
+  const logs = join(dir, 'brain', cid, '.system_generated', 'logs');
+  mkdirSync(logs, { recursive: true });
+  const calls = Array.from({ length: 6 }, (_, i) => ({ name: 'run_command', args: { CommandLine: 'job-' + i } }));
+  const steps = [
+    { step_index: 0, type: 'USER_INPUT', content: 'check' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', tool_calls: calls },
+    ...calls.map((_, i) => ({
+      step_index: i + 2, type: 'GENERIC',
+      content: 'Created At: 2026-01-01T00:00:00Z' + (i ? '\nCompleted At: 2026-01-01T00:00:01Z' : '')
+    }))
+  ];
+  writeFileSync(join(logs, 'transcript.jsonl'), steps.map(s => JSON.stringify(s)).join('\n') + '\n');
+  for (const includeToolDetails of [false, true]) {
+    const resolve = sessionFileSnapshot(cid, { appDataDir: dir, includeSessions: false, includeToolDetails });
+    const exec = { conversationId: cid, turnStartStepIndex: 0, status: 2, live: { activeToolName: 'run_command' } };
+    for (const { progress } of [resolve(null), resolve(exec)]) {
+      assert.equal(progress.phase, 'tool');
+      assert.equal(progress.phaseDetail, 'job-0');
+      assert.equal(progress.phaseStartedAtMs, Date.parse('2026-01-01T00:00:00Z'));
+      assert.equal(progress.toolCount, 6);
+      assert.deepEqual(progress.recentActivity.map(a => a.label), ['job-0', 'job-3', 'job-4', 'job-5']);
+    }
+    const done = resolve({ ...exec, status: 1, terminationReason: 4 }).progress;
+    assert.equal(done.phase, '');
+    assert.deepEqual(done.recentActivity.map(a => a.label), ['job-2', 'job-3', 'job-4', 'job-5']);
+  }
 });

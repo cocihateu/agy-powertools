@@ -2,20 +2,70 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getAppDataDir, listRecentConversations, resolveConversationId, parseSessionData, exportTranscript } from '../../lib/session-parser.mjs';
-import { flushPendingAnalyticsWrites } from '../../lib/analytics.mjs';
+import { flushPendingAnalyticsWrites, warmAnalyticsCaches } from '../../lib/analytics.mjs';
 import { startNativeIntegration } from '../../lib/native-host.mjs';
 import { serveRuntime } from '../../lib/runtime-control.mjs';
-import { installationPaths } from '../../lib/lifecycle.mjs';
+import { handleSidecarExternalWake, isAgentApiWakeAvailable, reconcileDeadWorkerBatches } from '../../lib/external-wakeup.mjs';
+import { installationPaths, repairInstalledWakeupHook, markHostManagedSidecar, inspectPendingInstallRecovery } from '../../lib/lifecycle.mjs';
 import { createSettingsStore, DEFAULT_SETTINGS } from '../../lib/settings.mjs';
 import { createExchangeRateStore } from '../../lib/pricing.mjs';
 import { configureLaunchers, createColdStartRelaunchCoordinator, isRemoteSshEnvironment, manualLaunchCommand, maybePromptPostUpdateRelaunch, recordDebugPortReady, recordProxyReady, resetProxyAutoRelaunchCircuit, scheduleRelaunchWithDebugPort, verifyRelaunchStarted } from '../../lib/launcher.mjs';
 import { checkProxyPortOpen, destroyProxyPools, inspectProxyRuntime } from '../../lib/proxy.mjs';
 import { startSidecarWebUi } from '../../lib/sidecar-ui.mjs';
 import { createLocalHtmlPreviewStore } from '../../lib/local-html-preview.mjs';
-import { checkForUpdates } from '../../lib/updates.mjs';
-import { startUpdate, updateStatus } from '../../lib/update-manager.mjs';
+import { checkForUpdates, createUpdateCheckStore } from '../../lib/updates.mjs';
+import { createCompatibilityRecoveryCoordinator, startUpdate, updateStatus } from '../../lib/update-manager.mjs';
 
 export { getAppDataDir, listRecentConversations, resolveConversationId, parseSessionData, exportTranscript };
+
+const PLUGIN_VERSION = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
+
+function readOnDiskInstalledVersion(installDir) {
+  let pluginVersion = null;
+  let packageVersion = null;
+  try {
+    const parsed = JSON.parse(readFileSync(join(installDir, 'plugin.json'), 'utf8'));
+    if (typeof parsed?.version === 'string' && parsed.version) pluginVersion = parsed.version;
+  } catch {}
+  try {
+    const parsed = JSON.parse(readFileSync(join(installDir, 'package.json'), 'utf8'));
+    if (typeof parsed?.version === 'string' && parsed.version) packageVersion = parsed.version;
+  } catch {}
+  if (pluginVersion && packageVersion && pluginVersion !== packageVersion) return null;
+  return pluginVersion || packageVersion;
+}
+
+function isPluginEnabledInConfig(configPath) {
+  try {
+    const parsed = JSON.parse(readFileSync(configPath, 'utf8'));
+    return parsed?.plugins?.['agy-powertools']?.enabled === true;
+  } catch {
+    return false;
+  }
+}
+
+export async function waitForStartupInstallRecovery(paths, {
+  loadedVersion = PLUGIN_VERSION,
+  timeoutMs = 4000,
+  pollIntervalMs = 100,
+  inspectRecovery = inspectPendingInstallRecovery,
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  now = Date.now
+} = {}) {
+  const deadline = now() + timeoutMs;
+  while (now() < deadline && inspectRecovery(paths).needsRollback) {
+    await sleep(pollIntervalMs);
+  }
+  const stillPending = inspectRecovery(paths).needsRollback;
+  if (!isPluginEnabledInConfig(paths.config)) {
+    return { shouldExit: true, reason: 'disabled', stillPending };
+  }
+  const diskVersion = readOnDiskInstalledVersion(paths.installed);
+  if (!diskVersion || diskVersion !== loadedVersion) {
+    return { shouldExit: true, reason: 'version-mismatch', diskVersion, loadedVersion, stillPending };
+  }
+  return { shouldExit: false, reason: 'ok', diskVersion, loadedVersion, stillPending };
+}
 
 const isDirectRun = (() => {
   if (!process.argv[1]) return false;
@@ -36,7 +86,22 @@ if (isDirectRun && process.env.AGY_POWERTOOLS_HOST_MODE === 'lab-api-v1') {
   panel.run();
 } else if (isDirectRun) {
   const paths = installationPaths();
-  await updateStatus(paths.home);
+  markHostManagedSidecar(true);
+  let recoveryScheduled = false;
+  await updateStatus(paths.home, '', undefined, {
+    onRecoveryScheduled: () => { recoveryScheduled = true; }
+  });
+  if (recoveryScheduled) {
+    const recoveryCheck = await waitForStartupInstallRecovery(paths, { loadedVersion: PLUGIN_VERSION });
+    if (recoveryCheck.shouldExit) process.exit(0);
+  }
+  const repairWakeup = attempts => {
+    try {
+      const result = repairInstalledWakeupHook({ installDir: fileURLToPath(new URL('../../', import.meta.url)) });
+      if (result.reason === 'busy' && attempts > 0) setTimeout(() => repairWakeup(attempts - 1), 5000).unref();
+    } catch (error) { console.warn('[wakeup]', error.message); }
+  };
+  repairWakeup(12);
   const settings = createSettingsStore(paths.data);
   const fxStore = createExchangeRateStore(paths.data, { home: paths.home, env: process.env });
   const initCurrency = settings.get().currency;
@@ -84,6 +149,7 @@ if (isDirectRun && process.env.AGY_POWERTOOLS_HOST_MODE === 'lab-api-v1') {
     if (shortcutsHealed) return;
     shortcutsHealed = true;
     const run = () => {
+      if (settings.get().enabled === false) return;
       if (relaunchCoordinator.isScheduled()) return;
       if (relaunchCoordinator.isProxyProbeInFlight()) {
         const waitTimer = setTimeout(run, 250);
@@ -104,14 +170,33 @@ if (isDirectRun && process.env.AGY_POWERTOOLS_HOST_MODE === 'lab-api-v1') {
       void attemptBootProxy(0);
     }
   }
+  const version = PLUGIN_VERSION;
+  const updateChecks = createUpdateCheckStore(paths.data, { check: opts => checkForUpdates({ ...opts, home: paths.home }) });
+  updateChecks.setChannel(settings.get().updateChannel);
+  const compatRecovery = createCompatibilityRecoveryCoordinator({
+    currentVersion: version,
+    home: paths.home,
+    settings,
+    updateChecks,
+    remoteSsh,
+    onStatus: message => console.log(`[${new Date().toISOString()}] ${message}`)
+  });
   const stop = startNativeIntegration({
     parseSessionData,
     settings,
+    updateChecks,
     localHtmlPreview,
     getSidecarOrigin: () => sidecarOrigin,
     dataDir: paths.data,
     fxStore,
     home: paths.home,
+    onStatus: message => console.log(`[${new Date().toISOString()}] ${message}`),
+    onCompatibilityError(info) {
+      void compatRecovery.report(info).catch(() => {});
+    },
+    onCompatibilityRecovered() {
+      compatRecovery.reset();
+    },
     onDebugPortReady() {
       const wasConnected = everConnectedDebugPort;
       everConnectedDebugPort = true;
@@ -139,9 +224,10 @@ if (isDirectRun && process.env.AGY_POWERTOOLS_HOST_MODE === 'lab-api-v1') {
     },
     onMissingDebugPort() {
       if (remoteSsh || everConnectedDebugPort) return;
+      const current = settings.get();
+      if (current.enabled === false) return;
       missingPortPolls++;
       scheduleHealLaunchers();
-      const current = settings.get();
       if (current.enabled !== false && missingPortPolls >= 2) {
         if (process.platform === 'darwin' && current.macAutoRelaunch !== false) {
           const autoRes = relaunchCoordinator.attemptMac({
@@ -159,7 +245,6 @@ if (isDirectRun && process.env.AGY_POWERTOOLS_HOST_MODE === 'lab-api-v1') {
       }
     }
   });
-  const version = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
   const closeWebUi = await startSidecarWebUi({
     version,
     getStatus: async () => {
@@ -201,9 +286,8 @@ if (isDirectRun && process.env.AGY_POWERTOOLS_HOST_MODE === 'lab-api-v1') {
       }
       const next = settings.set(nextPatch);
       if (!next.enabled || !next.localHtmlPreview) localHtmlPreview.clear();
-      if (prev.betaThinkingTranslate && !next.betaThinkingTranslate) stop.purgeTranslateCache?.();
+      stop.syncTranslationSettings(prev, next, nextPatch);
       if ((prev.officePreview && !next.officePreview) || (prev.enabled && !next.enabled)) stop.disposeOfficePreview?.();
-      stop.syncTitleRenamer?.();
       if (next.currency && next.currency !== 'USD') void fxStore.refresh({ currency: next.currency }).catch(() => {});
       return next;
     },
@@ -218,16 +302,64 @@ if (isDirectRun && process.env.AGY_POWERTOOLS_HOST_MODE === 'lab-api-v1') {
     isOfficePreviewEnabled: () => !remoteSsh && Boolean(settings.get().enabled && settings.get().officePreview)
   }).catch(() => async () => {});
   sidecarOrigin = closeWebUi.origin || '';
+  let shuttingDown = false;
+  // Crash recovery: a worker host that died without reporting a result would leave an
+  // armed completion batch pending forever, so the parent conversation would never be
+  // woken again. This lightweight sweep reconciles dead hosts and fires the wake.
+  let reconcilingBatches = false;
+  const deadWorkerReconcileTimer = remoteSsh ? null : setInterval(() => {
+    if (shuttingDown || reconcilingBatches) return;
+    const current = settings.get();
+    if (current.enabled === false || current.externalSubagents !== true) return;
+    reconcilingBatches = true;
+    Promise.resolve()
+      .then(() => reconcileDeadWorkerBatches({
+        dataDir: paths.data,
+        env: process.env,
+        canContinue: () => !shuttingDown
+      }))
+      .catch(() => {})
+      .finally(() => { reconcilingBatches = false; });
+  }, 15_000);
+  // Never keep the process alive just for the watchdog.
+  deadWorkerReconcileTimer?.unref?.();
+  const stopWatchdog = () => {
+    if (deadWorkerReconcileTimer) clearInterval(deadWorkerReconcileTimer);
+  };
   const stopWithFlush = async opts => {
+    // Stop new watchdog work while the Sidecar drains.
+    shuttingDown = true;
+    compatRecovery.dispose();
+    stopWatchdog();
     try {
       await stop(opts);
     } finally {
       destroyProxyPools();
-      await flushPendingAnalyticsWrites({ timeoutMs: 2000 });
+      await flushPendingAnalyticsWrites({ timeoutMs: 2000, flushDirty: true });
     }
   };
-  const close = await serveRuntime({ directory: join(paths.data, 'runtime'), version, stop: stopWithFlush, health: stop.health });
-  let shuttingDown = false;
+  const runtimeHealth = async () => ({
+    ...(await stop.health()),
+    externalWakeCapable: isAgentApiWakeAvailable(process.env)
+  });
+  const close = await serveRuntime({
+    directory: join(paths.data, 'runtime'),
+    version,
+    stop: stopWithFlush,
+    health: runtimeHealth,
+    onExternalWake: ({ batchId, generation, wakeToken }) => handleSidecarExternalWake({
+      dataDir: paths.data,
+      batchId,
+      generation,
+      wakeToken,
+      env: process.env
+    })
+  });
+  setImmediate(() => {
+    if (shuttingDown) return;
+    try { warmAnalyticsCaches(getAppDataDir(), settings.get()); }
+    catch (error) { console.warn('[analytics]', error.message); }
+  });
   for (const event of ['SIGINT', 'SIGTERM']) {
     process.on(event, async () => {
       if (shuttingDown) return;
@@ -237,6 +369,7 @@ if (isDirectRun && process.env.AGY_POWERTOOLS_HOST_MODE === 'lab-api-v1') {
         await closeWebUi();
         await close();
       } finally {
+        stopWatchdog();
         process.exit(0);
       }
     });

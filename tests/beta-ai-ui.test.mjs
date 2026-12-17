@@ -492,14 +492,16 @@ function createHarness(initialOpts = {}, { useFakeIO = false, useFakeTimers = fa
     betaAiProvider: '',
     betaAiModel: '',
     betaAiTranslateModel: '',
-    betaAiPredictModel: '',
+    betaAiPredictModel: initialOpts.betaComposerPredict ? 'provider::prediction-model' : '',
     ...initialOpts
   };
   let convId = 'conv-1';
   let running = false;
   const subscribers = new Set();
   const requests = [];
+  const completedStateRequests = [];
   let requestHandler = async () => ({ ok: true });
+  let completedStateHandler = () => ({ ok: true, skipped: true });
 
   const env = {
     document: dom.document,
@@ -510,6 +512,10 @@ function createHarness(initialOpts = {}, { useFakeIO = false, useFakeTimers = fa
     isTurnRunning: () => running,
     subscribe: fn => { subscribers.add(fn); return () => subscribers.delete(fn); },
     request: (method, params, timeoutMs) => {
+      if (method === 'beta.completedIntentState') {
+        completedStateRequests.push(params);
+        return Promise.resolve(completedStateHandler(params));
+      }
       requests.push({ method, params, timeoutMs });
       return Promise.resolve(requestHandler(method, params, timeoutMs));
     },
@@ -536,11 +542,13 @@ function createHarness(initialOpts = {}, { useFakeIO = false, useFakeTimers = fa
     moInstances,
     computedStyles,
     requests,
+    completedStateRequests,
     setOptions: patch => { opts = { ...opts, ...patch }; },
     setConvId: id => { convId = id; },
     setRunning: val => { running = Boolean(val); },
     emit: () => { for (const fn of subscribers) fn(); },
     setRequestHandler: fn => { requestHandler = fn; },
+    setCompletedStateHandler: fn => { completedStateHandler = fn; },
     advanceNow: ms => { if (fakeNow !== null) fakeNow += ms; },
     flushMicrotasks
   };
@@ -1036,10 +1044,98 @@ test('a completed turn checks the host even when virtualization leaves old or no
     await completeTurn();
     const predictions = requests.filter(request => request.method === 'beta.predictIntent');
     assert.equal(predictions.length, 3);
-    assert.equal(predictions[0].params.turnId, predictions[1].params.turnId);
+    assert.deepEqual(predictions[0].params.turns, predictions[1].params.turns);
+    assert.ok(predictions.every(({ params }) => params.completed));
     assert.equal(predictions[2].params.turns.length, 0);
     assert.equal(predictions[2].params.conversationId, 'conv-1');
   } finally {
+    controller.dispose();
+  }
+});
+
+test('Issue #536: background completions populate the cache and appear on switch without composer focus', async t => {
+  const harness = createHarness({ betaComposerPredict: true });
+  const { h, document, api, env, requests, completedStateRequests, flushMicrotasks } = harness;
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const editorWrap = h('div', {}, editor);
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'agent-input-box' }, editorWrap)));
+  const suggestion = () => editorWrap.querySelector('.agy-beta-ghost-label')?.textContent;
+  const jobs = new Map();
+  let running = [];
+  let storeChanged;
+  let sent;
+  env.adapter.runningConversationIds = () => running;
+  env.adapter.subscribeStore = listener => { storeChanged = listener; };
+  env.adapter.onUserSend = listener => { sent = listener; };
+  harness.setRequestHandler((method, params) => {
+    assert.equal(method, 'beta.predictIntent');
+    const { promise, resolve } = Promise.withResolvers();
+    jobs.set(params.conversationId, resolve);
+    return promise;
+  });
+  harness.setCompletedStateHandler(params => params.action === 'lookup' && params.conversationId === 'other-window'
+    ? { ok: true, cached: true, suggestion: 'Cached in the host', stepIndex: 12 }
+    : { ok: true, skipped: true });
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+
+  running = ['background-a', 'background-b'];
+  storeChanged();
+  assert.equal(requests.length, 0);
+  running = [];
+  storeChanged();
+  storeChanged();
+  assert.deepEqual(requests.map(({ params }) => params.conversationId), ['background-a', 'background-b']);
+  assert.ok(requests.every(({ params }) => params.completed && params.turns.length === 0));
+  jobs.get('background-a')({ ok: true, suggestion: 'Already generated', stepIndex: 3 });
+  await flushMicrotasks();
+  assert.equal(suggestion(), undefined);
+
+  assert.notEqual(document.activeElement, editor);
+  harness.setConvId('background-a');
+  harness.emit();
+  assert.equal(suggestion(), 'Already generated');
+  harness.setConvId('background-b');
+  harness.emit();
+  assert.equal(suggestion(), undefined);
+  jobs.get('background-b')({ ok: true, suggestion: 'Arrived after switch', stepIndex: 5 });
+  await flushMicrotasks();
+  assert.equal(suggestion(), 'Arrived after switch');
+
+  sent({ cascadeId: 'background-b' });
+  harness.emit();
+  assert.equal(suggestion(), undefined);
+  assert.ok(completedStateRequests.some(({ action, conversationId }) => action === 'sent' && conversationId === 'background-b'));
+  running = ['background-b'];
+  storeChanged();
+  running = [];
+  storeChanged();
+  jobs.get('background-b')({ ok: true, suggestion: 'For the new turn', stepIndex: 9 });
+  await flushMicrotasks();
+  assert.equal(suggestion(), 'For the new turn');
+  assert.equal(requests.length, 3);
+
+  harness.setConvId('other-window');
+  harness.emit();
+  await flushMicrotasks();
+  assert.equal(suggestion(), 'Cached in the host');
+  assert.equal(requests.length, 3);
+});
+
+test('Completion prediction skips remote windows, a missing model, and disabled settings', async () => {
+  for (const [options, ssh] of [[{}, true], [{ betaAiPredictModel: '' }, false], [{ betaComposerPredict: false }, false]]) {
+    const harness = createHarness({ betaComposerPredict: true, ...options });
+    const { api, env, requests, completedStateRequests, flushMicrotasks } = harness;
+    env.isRemoteSsh = () => ssh;
+    const controller = api.mountBetaAi(env);
+    harness.setRunning(true);
+    harness.emit();
+    harness.setRunning(false);
+    harness.emit();
+    await flushMicrotasks();
+    assert.deepEqual(requests, []);
+    assert.deepEqual(completedStateRequests, []);
     controller.dispose();
   }
 });
@@ -1131,7 +1227,7 @@ test('Composer ghost text triggers only on running -> idle when empty, hides nat
   assert.ok(ghost);
   assert.equal(ghost.getAttribute('data-agy-powertools-root'), 'beta-ghost');
   assert.equal(ghost.querySelector('.agy-beta-ghost-label')?.textContent, '顺便补充一下单元测试');
-  assert.equal(ghost.querySelector('kbd.agy-ghost-tab')?.textContent, 'Tab');
+  assert.equal(ghost.querySelector('button.agy-ghost-tab')?.textContent, 'Tab');
   assert.equal(ghost.style.fontSize, '14px');
   assert.equal(ghost.style.paddingLeft, '12px');
   // Lexical editor DOM was NOT mutated while idle
@@ -1206,7 +1302,7 @@ test('Composer ghost text triggers only on running -> idle when empty, hides nat
 // ---------------------------------------------------------------------------
 // 9. Ghost Text Fallback to beforeinput + Hide & Abort on Typing, Chat Switch, Non-Empty Tab
 // ---------------------------------------------------------------------------
-test('Composer ghost text aborts on typing, compositionstart, and chat switch, falls back to beforeinput, and ignores Tab when non-empty', async () => {
+test('Completion prediction survives typing and chat switches, defers display with a draft, and preserves composition and Tab behavior', async () => {
   const harness = createHarness({
     enabled: true,
     language: 'en',
@@ -1226,7 +1322,7 @@ test('Composer ghost text aborts on typing, compositionstart, and chat switch, f
   let pendingPredict = null;
   harness.setRequestHandler((method, params) => {
     if (method === 'beta.predictIntent') {
-      return new Promise(resolve => { pendingPredict = { resolve, reqId: params.reqId }; });
+      return new Promise(resolve => { pendingPredict = { resolve }; });
     }
     return { ok: true };
   });
@@ -1241,25 +1337,26 @@ test('Composer ghost text aborts on typing, compositionstart, and chat switch, f
   await flushMicrotasks();
 
   assert.ok(pendingPredict);
-  const firstReqId = pendingPredict.reqId;
-
-  // User starts typing while prediction is in flight -> immediately calls beta.abortPredict!
+  // A draft hides the UI while the completion can still be cached.
   editor.textContent = 'H';
   document.dispatchEvent({ type: 'input', target: editor });
-  assert.ok(requests.some(r => r.method === 'beta.abortPredict' && r.params.reqId === firstReqId));
+  assert.equal(requests.filter(r => r.method === 'beta.abortPredict').length, 0);
 
-  // Stale response resolving after abort MUST NOT mount ghost
   pendingPredict.resolve({ ok: true, suggestion: 'Commit the changes' });
   await flushMicrotasks();
   assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+  editor.textContent = '';
+  document.dispatchEvent({ type: 'input', target: editor });
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Commit the changes');
+  editor.textContent = 'H';
 
-  // Next turn finishes while editor is NON-empty -> MUST NOT trigger prediction
+  // A new turn still triggers one prediction with a draft present.
   harness.setRunning(true);
   harness.emit();
   harness.setRunning(false);
   harness.emit();
   await flushMicrotasks();
-  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 1);
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 2);
 
   // Clear editor, run a new turn with changed response -> triggers prediction
   editor.textContent = '';
@@ -1272,12 +1369,14 @@ test('Composer ghost text aborts on typing, compositionstart, and chat switch, f
   await flushMicrotasks();
 
   assert.ok(pendingPredict);
-  const secondReqId = pendingPredict.reqId;
+  const previousConversationPrediction = pendingPredict;
 
-  // Switch conversation while in-flight -> aborts prediction
+  // Switching detaches the loading message while keeping the request alive.
   harness.setConvId('conv-2');
   harness.emit();
-  assert.ok(requests.some(r => r.method === 'beta.abortPredict' && r.params.reqId === secondReqId));
+  previousConversationPrediction.resolve({ ok: true, suggestion: 'Check build logs' });
+  await flushMicrotasks();
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
 
   // New turn in conv-2 completes -> shows ghost -> test fallback to beforeinput (no execCommand)
   pendingPredict = null;
@@ -1369,10 +1468,7 @@ test('dispose() removes styles, observers, listeners, __agyBetaTranslateDelta, D
 
   const controller = api.mountBetaAi(env);
   ioInstances[0].trigger(thinkingMd, true);
-  harness.setRunning(true);
-  harness.emit();
-  harness.setRunning(false);
-  harness.emit();
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: editor });
   await flushMicrotasks();
 
   const translateReq = requests.find(r => r.method === 'beta.translateThinking');
@@ -1698,7 +1794,7 @@ test('Accepting via Tab and deleting back to empty restores cached suggestion wi
   assert.ok(ghost);
   assert.equal(ghost.getAttribute('data-agy-ghost-phase'), 'ready');
   assert.equal(ghost.querySelector('.agy-beta-ghost-label')?.textContent, '顺便补充一下单元测试');
-  assert.equal(ghost.querySelector('kbd.agy-ghost-tab')?.textContent, 'Tab');
+  assert.equal(ghost.querySelector('button.agy-ghost-tab')?.textContent, 'Tab');
 
   // Paste hides ghost immediately; deleting back to empty restores it again with 0 extra RPCs
   document.dispatchEvent({ type: 'paste', target: editor });
@@ -1729,7 +1825,7 @@ test('Accepting via Tab and deleting back to empty restores cached suggestion wi
   assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
   assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 1);
 
-  // Turn 2 enters loading state; pressing Escape during loading aborts and permanently dismisses Turn 2!
+  // Turn 2 enters loading state; Escape dismisses it for this turn while the host finishes caching.
   assistantEl.textContent = 'Added unit tests for feature A.';
   pendingPredict = 'defer';
   harness.setRunning(true);
@@ -1738,7 +1834,6 @@ test('Accepting via Tab and deleting back to empty restores cached suggestion wi
   harness.emit();
   await flushMicrotasks();
   assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 2);
-  const turn2ReqId = pendingPredict.reqId;
 
   timers.advance(160);
   ghost = editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]');
@@ -1748,7 +1843,7 @@ test('Accepting via Tab and deleting back to empty restores cached suggestion wi
   document.dispatchEvent({ type: 'keydown', key: 'Escape', target: editor });
   assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
   assert.equal(timers.pendingCount(), 0);
-  assert.ok(requests.some(r => r.method === 'beta.abortPredict' && r.params.reqId === turn2ReqId));
+  assert.equal(requests.filter(r => r.method === 'beta.abortPredict').length, 0);
 
   // Late resolution and subsequent clicks MUST NOT show or re-request for Turn 2
   pendingPredict.resolve({ ok: true, suggestion: '推送代码' });
@@ -1764,6 +1859,82 @@ test('Accepting via Tab and deleting back to empty restores cached suggestion wi
 // ---------------------------------------------------------------------------
 // 15. Option A Triggering: Idle Switch Guard, Pointerdown/Tab Focus, Blur Abort vs Turn-End, Blank Chat
 // ---------------------------------------------------------------------------
+test('Issue #652: composer focus preserves a ready overlay and Escape dismissal across DOM step churn', async t => {
+  const harness = createHarness({ enabled: true, language: 'en', betaComposerPredict: true },
+    { useFakeTimers: true, initialNow: 10000 });
+  const { h, document, api, env, timers, requests, advanceNow, flushMicrotasks } = harness;
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const wrap = h('div', {}, editor);
+  const earlier = h('div', { 'data-testid': 'planner-response-text' }, 'Checking');
+  const old = h('div', { 'data-testid': 'user-input-step' }, 'Old prompt');
+  let oldReads = 0;
+  harness.context.__agyNativeAdapter = { intentUserStepIndex(step) { if (step === old) oldReads++; } };
+  const steps = h('div', {},
+    old,
+    h('div', { 'data-testid': 'user-input-step' }, 'Check the build'),
+    h('div', { 'data-testid': 'agent-response' }, earlier),
+    h('div', { 'data-testid': 'agent-response' }, 'Finished'),
+    h('div', { 'data-testid': 'user-input-step' }),
+    h('div', { 'data-testid': 'agent-response' }),
+    h('div', { 'data-testid': 'user-input-step' }, 'Run tests'));
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' }, steps,
+    h('div', { 'data-testid': 'agent-input-box' }, wrap)));
+  const predictions = () => requests.filter(r => r.method === 'beta.predictIntent');
+  const ghost = () => wrap.querySelector('[data-testid="agy-composer-ghost-text"]');
+  const click = () => document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: editor });
+  harness.setRequestHandler(method => method === 'beta.predictIntent'
+    ? { ok: true, suggestion: `Suggestion ${predictions().length}` } : { ok: true });
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  await flushMicrotasks();
+  click();
+  await flushMicrotasks();
+  const ready = ghost();
+  assert.equal(ready?.getAttribute('data-agy-ghost-phase'), 'ready');
+  assert.equal(oldReads, 0);
+  assert.deepEqual(JSON.parse(JSON.stringify(predictions()[0].params.turns)), [
+    { user: 'Check the build', assistant: 'Checking\nFinished' },
+    { user: 'Run tests', assistant: '' }
+  ]);
+
+  // An empty response changes the number of steps without changing either prompt pair.
+  const response = h('div', { 'data-testid': 'agent-response' });
+  steps.appendChild(response);
+  click();
+  advanceNow(400);
+  document.activeElement = document.body;
+  document.dispatchEvent({ type: 'keydown', key: 'Tab', isTrusted: true, target: document.body });
+  document.dispatchEvent({ type: 'focusin', isTrusted: true, target: editor });
+  timers.advance(200);
+  assert.ok(ghost() === ready);
+  assert.equal(ready.getAttribute('data-agy-ghost-phase'), 'ready');
+  await flushMicrotasks();
+  assert.equal(predictions().length, 1);
+  assert.ok(ghost() === ready);
+
+  // A late update to the older pair matters even if the latest pair is unchanged.
+  earlier.textContent = 'Build passed';
+  click();
+  await flushMicrotasks();
+  assert.equal(predictions().length, 2);
+  assert.equal(ghost()?.querySelector('.agy-beta-ghost-label')?.textContent, 'Suggestion 2');
+
+  document.activeElement = editor;
+  document.dispatchEvent({ type: 'keydown', key: 'Escape', target: editor });
+  response.remove();
+  click();
+  await flushMicrotasks();
+  assert.equal(predictions().length, 2);
+  assert.equal(ghost(), null);
+
+  response.appendChild(h('div', { 'data-testid': 'planner-response-text' }, 'Tests passed'));
+  steps.appendChild(response);
+  click();
+  await flushMicrotasks();
+  assert.equal(predictions().length, 3);
+  assert.equal(ghost()?.querySelector('.agy-beta-ghost-label')?.textContent, 'Suggestion 3');
+});
+
 test('Option A triggering: blank chat and programmatic focus fire 0 RPCs; trusted click/Tab triggers user-focus; blur aborts user-focus without poisoning dedupe but never aborts turn-end', async () => {
   const harness = createHarness({
     enabled: true,
@@ -1837,6 +2008,7 @@ test('Option A triggering: blank chat and programmatic focus fire 0 RPCs; truste
   document.dispatchEvent({ type: 'focusout', target: editor, relatedTarget: outsideBtn });
   assert.ok(requests.some(r => r.method === 'beta.abortPredict' && r.params.reqId === firstUserFocusReqId));
   assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+  assert.equal(editorWrap.hasAttribute('data-agy-ghost-active'), false);
   assert.equal(timers.pendingCount(), 0);
 
   // Clicking back retries cleanly and mounts ready ghost!
@@ -1905,7 +2077,7 @@ test('Option A triggering: blank chat and programmatic focus fire 0 RPCs; truste
 // ---------------------------------------------------------------------------
 // 16. Playful Rotating Loading Placeholder, Grace Period, Tab Guard, and Cleanup
 // ---------------------------------------------------------------------------
-test('Loading placeholder waits 160ms grace, hides Tab badge, rotates every 2200ms without repeats, ignores Tab during loading, transitions to ready, and cleans up timers', async () => {
+test('Loading ghost stays inline, ignores Tab, rotates without repeats, and restores the native placeholder when cleared', async () => {
   const harness = createHarness({
     enabled: true,
     language: 'zh-CN',
@@ -1946,15 +2118,20 @@ test('Loading placeholder waits 160ms grace, hides Tab badge, rotates every 2200
   assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
   assert.equal(editorWrap.hasAttribute('data-agy-ghost-active'), false);
 
-  // At 160ms: loading overlay appears with phase="loading" and NO <kbd>Tab</kbd>
+  // At 160ms: loading overlay appears with phase="loading" and NO the Tab button
   timers.advance(1);
-  assert.equal(editorWrap.hasAttribute('data-agy-ghost-active'), false);
+  assert.equal(editorWrap.getAttribute('data-agy-ghost-active'), 'true');
   const styleCss = document.head.querySelector('style[data-agy-beta-ai-style]')?.textContent || '';
-  assert.match(styleCss, /\[data-agy-ghost-phase="loading"\]\{position:static/);
+  assert.match(styleCss, /\.agy-beta-ghost-overlay\{position:absolute;inset:0;pointer-events:none;/);
+  const loadingRule = styleCss.match(/\.agy-beta-ghost-overlay\[data-agy-ghost-phase="loading"\]\{([^}]*)\}/)?.[1] || '';
+  assert.match(loadingRule, /white-space:nowrap;text-overflow:ellipsis/);
+  assert.doesNotMatch(loadingRule, /position:/);
+  assert.match(styleCss, /\[data-agy-predict-idle-host="true"\] > \.agy-beta-ghost-overlay\[data-agy-ghost-phase="loading"\]\{inset-inline-end:34px\}/);
   let overlay = editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]');
   assert.ok(overlay);
   assert.equal(overlay.getAttribute('data-agy-ghost-phase'), 'loading');
-  assert.equal(overlay.querySelector('kbd.agy-ghost-tab'), null);
+  assert.equal(overlay.getAttribute('aria-hidden'), 'true');
+  assert.equal(overlay.querySelector('button.agy-ghost-tab'), null);
   const firstPhrase = overlay.querySelector('.agy-beta-ghost-label')?.textContent || '';
   assert.ok(firstPhrase.length > 0);
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(firstPhrase), false);
@@ -1984,7 +2161,7 @@ test('Loading placeholder waits 160ms grace, hides Tab badge, rotates every 2200
     prevPhrase = nextPhrase;
   }
 
-  // Resolving RPC transitions cleanly to phase="ready" with <kbd>Tab</kbd> and clears all loading timers
+  // Resolving RPC transitions cleanly to phase="ready" with the Tab button and clears all loading timers
   pending.resolve({ ok: true, suggestion: '跑一下全量测试' });
   await flushMicrotasks();
   assert.equal(timers.pendingCount(), 0);
@@ -1992,7 +2169,8 @@ test('Loading placeholder waits 160ms grace, hides Tab badge, rotates every 2200
   assert.ok(overlay);
   assert.equal(overlay.getAttribute('data-agy-ghost-phase'), 'ready');
   assert.equal(overlay.querySelector('.agy-beta-ghost-label')?.textContent, '跑一下全量测试');
-  assert.equal(overlay.querySelector('kbd.agy-ghost-tab')?.textContent, 'Tab');
+  assert.equal(editorWrap.getAttribute('data-agy-ghost-active'), 'true');
+  assert.equal(overlay.querySelector('button.agy-ghost-tab')?.textContent, 'Tab');
 
   // Empty resolution during loading removes loading overlay cleanly so native placeholder returns
   assistantEl.textContent = 'Scheduler tests green.';
@@ -2093,9 +2271,132 @@ test('Changing betaAiTranslateModel invalidates thinking translation cache key a
   controller.dispose();
 });
 
+test('Issue #524: empty thinking replies preserve original text and show Retry', async t => {
+  const harness = createHarness({
+    enabled: true, language: 'en', betaThinkingTranslate: true,
+    betaThinkingDisplay: 'replace', betaThinkingTrigger: 'auto'
+  });
+  const { h, document, api, env, requests, flushMicrotasks } = harness;
+  const source = 'Inspect the translation cache.';
+  const md = h('div', { 'data-markdown-root': 'true' }, h('p', {}, source));
+  const block = h('div', {},
+    h('button', { 'data-testid': 'thinking-collapsible-trigger', 'aria-expanded': 'true' }, 'Thought for 2s'),
+    md
+  );
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' }, block));
+
+  let reply = { ok: false, text: '' };
+  harness.setRequestHandler(method => method === 'beta.translateThinking' ? reply : { ok: true });
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  const getRetry = () => block.querySelector('[data-testid="agy-thinking-translate-retry"]');
+  await flushMicrotasks();
+  assert.ok(getRetry());
+  assert.equal(md.textContent, source);
+  assert.equal(md.hasAttribute('data-agy-translate-hidden'), false);
+
+  reply = { ok: true, text: ' \n' };
+  getRetry().click();
+  await flushMicrotasks();
+  assert.ok(getRetry(), 'a legacy empty success also stays retryable');
+  assert.equal(md.hasAttribute('data-agy-translate-hidden'), false);
+
+  reply = { ok: true, text: '检查翻译缓存。' };
+  getRetry().click();
+  await flushMicrotasks();
+  assert.equal(getRetry(), null);
+  assert.equal(md.getAttribute('data-agy-translate-hidden'), 'true');
+  assert.equal(block.querySelector('.agy-beta-translate-body')?.textContent, reply.text);
+  assert.equal(requests.filter(r => r.method === 'beta.translateThinking').length, 3);
+});
+
+test('Issue #525: late thinking blocks inherit the latest intersection of a shared target', async t => {
+  const harness = createHarness({
+    enabled: true, language: 'zh-CN', betaThinkingTranslate: true, betaThinkingTrigger: 'auto'
+  }, { useFakeIO: true });
+  const { h, document, api, env, ioInstances, requests, flushMicrotasks } = harness;
+  const makeBlock = text => h('div', { style: { display: 'contents' } },
+    h('button', { 'data-testid': 'thinking-collapsible-trigger', 'aria-expanded': 'true' }, 'Thought for 2s'),
+    h('div', { 'data-markdown-root': 'true', style: { display: 'contents' } }, h('p', {}, text))
+  );
+  const first = 'Inspect the first block.';
+  const second = 'Inspect the second block.';
+  const third = 'Inspect the third block.';
+  const target = h('div', {}, makeBlock(first));
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' }, target));
+  harness.setRequestHandler(method => method === 'beta.translateThinking'
+    ? { ok: true, text: '检查思考块。' } : { ok: true });
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  const texts = () => requests.filter(r => r.method === 'beta.translateThinking').map(r => r.params.text);
+  const io = ioInstances[0];
+  assert.deepEqual([...io.observed], [target]);
+  assert.deepEqual(texts(), []);
+
+  io.trigger(target, true);
+  await flushMicrotasks();
+  assert.deepEqual(texts(), [first]);
+  target.appendChild(makeBlock(second));
+  controller.sync();
+  await flushMicrotasks();
+  assert.deepEqual(texts(), [first, second]);
+  assert.deepEqual([...io.observed], [target]);
+
+  io.trigger(target, false);
+  target.appendChild(makeBlock(third));
+  controller.sync();
+  await flushMicrotasks();
+  assert.deepEqual(texts(), [first, second]);
+  io.trigger(target, true);
+  await flushMicrotasks();
+  assert.deepEqual(texts(), [first, second, third]);
+});
+
 // ---------------------------------------------------------------------------
 // 18. Part 1B Inline Activity Translation: Opt-in OFF Default & Zero-Cost MO
 // ---------------------------------------------------------------------------
+test('Issue #523: a failed AI summary stays original and valid items in the batch still render', async t => {
+  const harness = createHarness({
+    enabled: true, language: 'zh-CN', betaThinkingTranslate: true, betaThinkingEngine: 'ai',
+    betaThinkingTrigger: 'auto', betaActivityTranslate: true
+  }, { useFakeTimers: true });
+  const { h, document, api, env, requests, timers, flushMicrotasks } = harness;
+  const source = 'Run the unit tests and show the logs.';
+  const validSource = 'Inspect the translation cache.';
+  const view = h('div', { 'data-testid': 'conversation-view' },
+    h('div', {},
+      h('button', { 'data-testid': 'thinking-collapsible-trigger', 'aria-expanded': 'true' }, 'Thought for 2s'),
+      h('div', { 'data-markdown-root': 'true' }, h('p', {}, source))
+    )
+  );
+  document.body.appendChild(view);
+  harness.setRequestHandler((method, params) => {
+    if (method === 'beta.translateThinking') return { ok: true, text: '思考块的译文。' };
+    if (method === 'beta.translateBatch') return {
+      ok: true,
+      results: params.texts.map(text => text === source ? { ok: false, text } : { text: '检查翻译缓存。' })
+    };
+    return { ok: true };
+  });
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  await flushMicrotasks();
+
+  const failedStep = h('span', { title: source }, source);
+  const validStep = h('span', { title: validSource }, validSource);
+  view.appendChild(h('div', { 'data-testid': 'step-plan' },
+    h('div', { 'data-testid': 'step-plan-item' }, failedStep),
+    h('div', { 'data-testid': 'step-plan-item' }, validStep)
+  ));
+  controller.sync();
+  timers.advance(60);
+  await flushMicrotasks();
+  assert.deepEqual([...requests.find(r => r.method === 'beta.translateBatch').params.texts], [source, validSource]);
+  assert.equal(failedStep.textContent, source);
+  assert.equal(failedStep.hasAttribute('data-agy-inline-translate'), false);
+  assert.equal(validStep.textContent, '检查翻译缓存。');
+});
+
 test('Inline activity translation is OFF by default (0 RPCs, 0 DOM mutations, title mutations ignored by MutationObserver)', async () => {
   const harness = createHarness({
     enabled: true,
@@ -2661,6 +2962,138 @@ test('Composer Prompt Enhancer stays aligned in the right toolbar when empty com
   controller.sync();
   assert.equal(bar.parentElement, leftGroup, 'Fallback must walk out of non-flex modelWrap into horizontal flex toolbar');
   assert.equal(modelWrap.querySelector('[data-testid="agy-composer-enhance-bar"]'), null);
+
+  controller.dispose();
+  assert.equal(document.querySelector('[data-testid="agy-composer-enhance-bar"]'), null);
+});
+
+test('Composer Prompt Enhancer escapes painted flex wrappers around Voice/Send/Stop buttons into the right toolbar row', async () => {
+  const harness = createHarness({
+    betaPromptEnhance: true,
+    betaComposerPredict: false,
+    betaThinkingTranslate: false
+  }, { useFakeTimers: true });
+  const { h, document, computedStyles } = harness;
+
+  const convView = h('div', { 'data-testid': 'conversation-view' });
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const inputBox = h('div', { 'data-testid': 'agent-input-box' }, editor);
+
+  const plusBtn = h('button', { type: 'button', 'aria-label': 'Add context' }, '+');
+  const modelBtn = h('button', { type: 'button', 'data-testid': 'model-selector-trigger' }, 'Gemini 4 Neon');
+  const leftGroup = h('div', { className: 'composer-left' }, plusBtn, modelBtn);
+
+  const turboBtn = h('button', { type: 'button' }, 'Turbo');
+  const micBtn = h('button', { type: 'button', 'aria-label': 'Dictate' }, 'Mic');
+  const voiceBtn = h('button', { type: 'button', 'aria-label': 'Start Voice mode' }, 'Voice');
+  const innerWrap = h('span', { className: 'voice-inner-flex' }, voiceBtn);
+  const voicePill = h('div', { className: 'voice-pill-shell' }, innerWrap);
+  const rightGroup = h('div', { className: 'composer-right' }, turboBtn, micBtn, voicePill);
+
+  const toolbarRow = h('div', { className: 'composer-toolbar' }, leftGroup, rightGroup);
+  const card = h('div', { className: 'surface-composer-card' }, inputBox, toolbarRow);
+  convView.appendChild(card);
+  document.body.appendChild(convView);
+
+  computedStyles.set(card, { display: 'flex', flexDirection: 'column' });
+  computedStyles.set(toolbarRow, { display: 'flex', flexDirection: 'row' });
+  computedStyles.set(leftGroup, { display: 'flex', flexDirection: 'row' });
+  computedStyles.set(rightGroup, { display: 'flex', flexDirection: 'row' });
+  computedStyles.set(voicePill, { display: 'flex', flexDirection: 'row', backgroundColor: 'rgb(0, 0, 0)', borderRadius: '9999px' });
+  computedStyles.set(innerWrap, { display: 'inline-flex', backgroundColor: 'rgba(0, 0, 0, 0)' });
+
+  const controller = harness.api.mountBetaAi(harness.env);
+
+  // 1. Escapes nested transparent inline-flex + painted pill shell into rightGroup right before voicePill
+  const bar = document.querySelector('[data-testid="agy-composer-enhance-bar"]');
+  const btn = document.querySelector('[data-testid="agy-composer-enhance-btn"]');
+  assert.ok(bar && btn);
+  assert.equal(bar.parentElement, rightGroup);
+  assert.equal(bar.nextSibling, voicePill);
+  assert.equal(voicePill.querySelector('[data-testid="agy-composer-enhance-bar"]'), null);
+  assert.equal(btn.disabled, true);
+
+  // 2a. Typing swaps voicePill -> painted flex sendPill: stays in rightGroup right before sendPill
+  const sendBtn = h('button', { type: 'button', 'data-testid': 'send-button', 'aria-label': 'Send message' }, 'Send');
+  const sendPill = h('div', { className: 'send-pill-shell' }, sendBtn);
+  computedStyles.set(sendPill, { display: 'flex', flexDirection: 'row', backgroundColor: 'rgb(0, 0, 0)', borderRadius: '9999px' });
+  rightGroup.removeChild(voicePill);
+  rightGroup.appendChild(sendPill);
+  editor.textContent = 'Fix layout';
+  document.dispatchEvent({ type: 'input', target: editor });
+  controller.sync();
+  assert.equal(bar.parentElement, rightGroup);
+  assert.equal(bar.nextSibling, sendPill);
+  assert.equal(sendPill.querySelector('[data-testid="agy-composer-enhance-bar"]'), null);
+  assert.equal(btn.disabled, false);
+
+  // 2b. Running swaps sendPill -> painted flex stopPill: stays in rightGroup right before stopPill
+  const stopBtn = h('button', { type: 'button', 'data-testid': 'input-cancel-button', 'aria-label': 'Stop' }, 'Stop');
+  const stopPill = h('div', { className: 'stop-pill-shell' }, stopBtn);
+  computedStyles.set(stopPill, { display: 'flex', flexDirection: 'row', backgroundColor: 'rgb(0, 0, 0)', borderRadius: '9999px' });
+  rightGroup.removeChild(sendPill);
+  rightGroup.appendChild(stopPill);
+  harness.setRunning(true);
+  controller.sync();
+  assert.equal(bar.parentElement, rightGroup);
+  assert.equal(bar.nextSibling, stopPill);
+  assert.equal(stopPill.querySelector('[data-testid="agy-composer-enhance-bar"]'), null);
+  assert.equal(btn.disabled, true);
+
+  // 3. When rightGroup contains only painted sendPill (no Turbo/Mic siblings), stays inside rightGroup instead of jumping to toolbarRow
+  harness.setRunning(false);
+  rightGroup.removeChild(stopPill);
+  rightGroup.removeChild(turboBtn);
+  rightGroup.removeChild(micBtn);
+  rightGroup.appendChild(sendPill);
+  controller.sync();
+  assert.equal(bar.parentElement, rightGroup);
+  assert.equal(bar.nextSibling, sendPill);
+  assert.equal(sendPill.querySelector('[data-testid="agy-composer-enhance-bar"]'), null);
+
+  // 3b. Transparent CSS Color 4 / Tailwind zero box-shadow on rightGroup is NOT treated as a painted shell; border-only inner pill IS escaped
+  computedStyles.set(rightGroup, {
+    display: 'flex',
+    flexDirection: 'row',
+    backgroundColor: 'oklch(0 0 0 / 0)',
+    boxShadow: 'rgba(0, 0, 0, 0) 0px 0px 0px 0px'
+  });
+  const borderPill = h('div', { className: 'border-pill-shell' }, sendBtn);
+  computedStyles.set(borderPill, {
+    display: 'flex',
+    flexDirection: 'row',
+    backgroundColor: 'transparent',
+    borderTopWidth: '1px',
+    borderTopStyle: 'solid',
+    borderTopColor: 'rgb(200, 200, 200)'
+  });
+  rightGroup.removeChild(sendPill);
+  rightGroup.appendChild(borderPill);
+  controller.sync();
+  assert.equal(bar.parentElement, rightGroup);
+  assert.equal(bar.nextSibling, borderPill);
+  assert.equal(borderPill.querySelector('[data-testid="agy-composer-enhance-bar"]'), null);
+
+  // 4. Flat single-row footer containing modelBtn and painted sendPill places enhance bar outside sendPill in flatFooter
+  sendPill.appendChild(sendBtn);
+  const flatFooter = h('div', { className: 'flat-footer' }, modelBtn, sendPill);
+  computedStyles.set(flatFooter, { display: 'flex', flexDirection: 'row' });
+  card.removeChild(toolbarRow);
+  card.appendChild(flatFooter);
+  controller.sync();
+  assert.equal(bar.parentElement, flatFooter);
+  assert.equal(bar.nextSibling, sendPill);
+  assert.equal(sendPill.querySelector('[data-testid="agy-composer-enhance-bar"]'), null);
+
+  // 5. Non-flex block footer still escapes painted sendPill into blockFooter
+  const blockFooter = h('div', { className: 'block-footer' }, sendPill);
+  computedStyles.set(blockFooter, { display: 'block' });
+  card.removeChild(flatFooter);
+  card.appendChild(blockFooter);
+  controller.sync();
+  assert.equal(bar.parentElement, blockFooter);
+  assert.equal(bar.nextSibling, sendPill);
+  assert.equal(sendPill.querySelector('[data-testid="agy-composer-enhance-bar"]'), null);
 
   controller.dispose();
   assert.equal(document.querySelector('[data-testid="agy-composer-enhance-bar"]'), null);
@@ -3484,7 +3917,7 @@ test('composer prediction redacts credentials before DOM context truncation', as
 
 test('Composer inline refresh sits beside Tab when ready, whispers in corner when empty idle, hides while drafting, and never touches footer', async t => {
   const harness = createHarness({ betaComposerPredict: true }, { useFakeTimers: true });
-  const { h, document, api, env, requests, flushMicrotasks, timers } = harness;
+  const { h, document, api, env, requests, flushMicrotasks, timers, moInstances } = harness;
   const editor = h('div', { contenteditable: 'true', role: 'textbox' });
   const editorWrap = h('div', { className: 'relative w-full' }, editor);
   const model = h('button', { 'data-testid': 'model-selector-trigger' });
@@ -3539,20 +3972,57 @@ test('Composer inline refresh sits beside Tab when ready, whispers in corner whe
   await flushMicrotasks();
   assert.equal(requests.length, 1);
 
-  // Resolve prediction -> corner button hands off cleanly to inline button beside [Tab]
+  // A native composer menu takes precedence over the inline loading status and the result.
+  timers.advance(160);
+  assert.equal(editorWrap.querySelector('[data-agy-ghost-phase="loading"]')?.getAttribute('aria-hidden'), 'true');
+  assert.equal(editorWrap.getAttribute('data-agy-ghost-active'), 'true');
+  const mentions = h('div', { role: 'listbox' }, h('div', { role: 'option' }, 'File'));
+  inputBox.appendChild(mentions);
+  moInstances[0].trigger([{ type: 'childList', target: inputBox, addedNodes: [mentions] }]);
+  assert.equal(editorWrap.hasAttribute('data-agy-ghost-active'), false);
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
   pending.shift()({ ok: true, suggestion: '顺便跑一下单元测试' });
   await flushMicrotasks();
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+
+  // Resolve prediction -> corner button hands off cleanly to inline button beside [Tab]
+  mentions.remove();
+  controller.sync();
   assert.equal(editorWrap.querySelectorAll('[data-testid="agy-predict-refresh-trigger"]').length, 1);
   const ghost = editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]');
   assert.ok(ghost);
   assert.equal(ghost.hasAttribute('aria-hidden'), false, 'overlay wrapper must not set aria-hidden when hosting interactive refresh button');
   assert.equal(ghost.querySelector('.agy-beta-ghost-label')?.getAttribute('aria-hidden'), 'true');
-  assert.equal(ghost.querySelector('kbd.agy-ghost-tab')?.getAttribute('aria-hidden'), 'true');
+  const tabTrigger = ghost.querySelector('button.agy-ghost-tab');
+  assert.ok(tabTrigger);
+  assert.equal(tabTrigger.hasAttribute('aria-hidden'), false, 'interactive Tab accept trigger must not set aria-hidden');
+  assert.equal(tabTrigger.getAttribute('type'), 'button');
+  assert.equal(tabTrigger.getAttribute('data-testid'), 'agy-predict-accept-trigger');
+  assert.equal(tabTrigger.getAttribute('aria-label'), '点击或按 Tab 填入建议');
+  assert.equal(tabTrigger.getAttribute('aria-describedby'), ghost.querySelector('.agy-beta-ghost-label').getAttribute('id'));
+  assert.equal(tabTrigger.getAttribute('title'), '点击或按 Tab 填入建议');
   trigger = ghost.querySelector('[data-testid="agy-predict-refresh-trigger"]');
   assert.ok(trigger);
   assert.equal(trigger.getAttribute('data-agy-predict-slot'), 'inline');
   assert.equal(trigger.getAttribute('aria-label'), '换一条建议');
   assert.deepEqual(footer.children, [model, send]);
+
+  const styleCss = document.head.querySelector('style[data-agy-beta-ai-style]')?.textContent || '';
+  const extractRule = selector => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return styleCss.match(new RegExp(`${escaped}\\{([^}]*)\\}`))?.[1] || '';
+  };
+  const actionsRule = extractRule('.agy-beta-ghost-overlay .agy-ghost-actions');
+  assert.match(actionsRule, /(?:^|;)line-height:1(?:;|$)/);
+  assert.match(actionsRule, /(?:^|;)vertical-align:middle(?:;|$)/);
+  assert.match(actionsRule, /(?:^|;)position:relative(?:;|$)/);
+  assert.match(actionsRule, /(?:^|;)top:-1px(?:;|$)/);
+  assert.doesNotMatch(actionsRule, /(?:^|;)vertical-align:-[0-9.]+px(?:;|$)/);
+  for (const selector of ['.agy-beta-ghost-overlay .agy-ghost-tab', '.agy-ghost-refresh']) {
+    const rule = extractRule(selector);
+    assert.match(rule, /(?:^|;)height:18px(?:;|$)/);
+    assert.match(rule, /(?:^|;)margin:0(?:;|$)/);
+  }
 
   // Clicking inline refresh sends forceRefresh: true + previousSuggestion
   trigger.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
@@ -3562,9 +4032,25 @@ test('Composer inline refresh sits beside Tab when ready, whispers in corner whe
   assert.equal(requests[1].params.previousSuggestion, '顺便跑一下单元测试');
   assert.equal(editorWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]')?.getAttribute('aria-busy'), 'true');
 
+  timers.advance(160);
+  assert.ok(editorWrap.querySelector('[data-agy-ghost-phase="loading"]'));
+  const beforeInput = { type: 'beforeinput', inputType: 'insertText', target: editor };
+  document.dispatchEvent(beforeInput);
+  assert.equal(beforeInput.defaultPrevented, false);
+  assert.equal(editorWrap.hasAttribute('data-agy-ghost-active'), false);
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+  editor.textContent = 'hello';
+  document.dispatchEvent({ type: 'input', target: editor });
   pending.shift()({ ok: true, suggestion: '顺手检查一下边界条件' });
   await flushMicrotasks();
-  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, '顺手检查一下边界条件');
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+  assert.equal(editorWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]'), null);
+  editor.textContent = '';
+  document.dispatchEvent({ type: 'input', target: editor });
+  editorWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]').dispatchEvent({ type: 'click' });
+  await flushMicrotasks();
+  pending.shift()({ ok: true, suggestion: '顺手检查一下边界条件' });
+  await flushMicrotasks();
 
   // Press Escape -> dismisses ghost, restores quiet corner trigger so user can re-roll later
   document.activeElement = editor;
@@ -3593,4 +4079,453 @@ test('Composer inline refresh sits beside Tab when ready, whispers in corner whe
   assert.equal(editorWrap.hasAttribute('data-agy-predict-idle-host'), false);
   assert.equal(timers.pendingCount(), 0);
   assert.equal(document._listenerCount(), 0);
+});
+
+test('Issue #458: intent prediction extracts mixed planner + unmarked final replies, keeps inline children joined, and prefers scoped native toolbar finalResponseText', async t => {
+  // 1. Mixed DOM response (pre-tool planner-response-text + excluded tool/subagent UI + unmarked final reply with inline <code>)
+  {
+    const harness = createHarness({ betaComposerPredict: true }, { useFakeTimers: true });
+    const { h, document, api, env, requests, flushMicrotasks } = harness;
+    const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+    const inputBox = h('div', { 'data-testid': 'agent-input-box' }, h('div', { className: 'relative w-full' }, editor));
+    document.body.appendChild(h('div', { 'data-testid': 'conversation-view' },
+      h('div', { 'data-testid': 'user-input-step' }, '修复一下解析器'),
+      h('div', { 'data-testid': 'agent-response' },
+        h('div', { 'data-testid': 'planner-response-text' }, h('p', {}, '先检查 ', h('code', {}, 'parser.mjs'), '。')),
+        h('div', { 'data-testid': 'tool-group-collapsible' }, 'Ran 3 tools'),
+        h('div', { 'data-testid': 'subagent-group-collapsible' }, 'Subagent worker output'),
+        h('div', { 'data-markdown-root': 'true' }, h('p', {}, '已完成修改并验证 ', h('code', {}, 'npm test'), ' 全部通过。'))
+      ),
+      inputBox
+    ));
+    harness.setRequestHandler(() => ({ ok: true, suggestion: '顺便提交吧' }));
+    const controller = api.mountBetaAi(env);
+    t.after(() => controller.dispose());
+    document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: editor });
+    await flushMicrotasks();
+
+    assert.equal(requests.length, 1);
+    const extracted = requests[0].params.turns[0].assistant;
+    assert.ok(extracted.includes('先检查 parser.mjs。'), `inline <code> must not split with newlines: ${JSON.stringify(extracted)}`);
+    assert.ok(extracted.includes('已完成修改并验证 npm test 全部通过。'), `unmarked final reply must be collected alongside planner-response-text: ${JSON.stringify(extracted)}`);
+    assert.equal(extracted.includes('Ran 3 tools'), false);
+    assert.equal(extracted.includes('Subagent worker output'), false);
+  }
+
+  // 2. Scoped native Fiber fast-path via [data-testid="cascade-system-message-toolbar"]
+  {
+    const harness = createHarness({ betaComposerPredict: true }, { useFakeTimers: true });
+    const { h, document, api, env, requests, flushMicrotasks, context } = harness;
+    const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+    const inputBox = h('div', { 'data-testid': 'agent-input-box' }, h('div', { className: 'relative w-full' }, editor));
+    const toolbar = h('div', { 'data-testid': 'cascade-system-message-toolbar' });
+    let seenTarget = null;
+    context.__agyNativeAdapter = {
+      finalResponseText(el) {
+        seenTarget = el;
+        return { finalText: '### 完成\n- 修改了 `lib/session-parser.mjs`', hasIntermediate: true };
+      }
+    };
+    document.body.appendChild(h('div', { 'data-testid': 'conversation-view' },
+      h('div', { 'data-testid': 'user-input-step' }, '修复一下解析器'),
+      h('div', { 'data-testid': 'agent-response' },
+        h('div', { 'data-testid': 'planner-response-text' }, 'Fallback DOM text'),
+        toolbar
+      ),
+      inputBox
+    ));
+    harness.setRequestHandler(() => ({ ok: true, suggestion: '顺便提交吧' }));
+    const controller = api.mountBetaAi(env);
+    t.after(() => controller.dispose());
+    document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: editor });
+    await flushMicrotasks();
+
+    assert.equal(seenTarget, toolbar, 'finalResponseText must be scoped strictly to cascade-system-message-toolbar');
+    assert.equal(requests[0].params.turns[0].assistant, '### 完成\n- 修改了 `lib/session-parser.mjs`');
+  }
+});
+
+test('Issue #508: side-question-tab-conversation thinking block and activity steps translate when conversation-view is also present', async (t) => {
+  const harness = createHarness({
+    enabled: true,
+    language: 'zh-CN',
+    betaThinkingTranslate: true,
+    betaActivityTranslate: true,
+    betaThinkingDisplay: 'replace',
+    betaThinkingTrigger: 'auto'
+  });
+  const { h, document, api, env, requests, flushMicrotasks } = harness;
+
+  const mainView = h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step' }, 'Main chat prompt')
+  );
+  const sideMd = h('div', { 'data-markdown-root': 'true' },
+    h('p', {}, 'Checking side question context.')
+  );
+  const sideStepSpan = h('span', { title: 'Reading side question files' }, 'Reading side question files');
+  const sideTab = h('div', { 'data-testid': 'side-question-tab-conversation' },
+    h('div', {},
+      h('button', { 'data-testid': 'thinking-collapsible-trigger', 'aria-expanded': 'true' }, 'Thought for 1s'),
+      h('div', {}, sideMd)
+    ),
+    h('div', { 'data-testid': 'step-plan' },
+      h('div', { 'data-testid': 'step-plan-item' }, sideStepSpan)
+    )
+  );
+  document.body.appendChild(mainView);
+  document.body.appendChild(sideTab);
+
+  harness.setRequestHandler((method, params) => {
+    if (method === 'beta.translateThinking') {
+      return { ok: true, text: '正在检查侧面提问上下文。', cached: false, engineUsed: 'free' };
+    }
+    if (method === 'beta.translateBatch') {
+      return {
+        ok: true,
+        engineUsed: 'free',
+        results: (params?.texts || []).map(() => ({ text: '正在读取侧面提问文件', cached: false, skipped: false }))
+      };
+    }
+    return { ok: true };
+  });
+
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  await flushMicrotasks();
+
+  assert.equal(requests.filter(r => r.method === 'beta.translateThinking').length, 1);
+  assert.equal(sideMd.getAttribute('data-agy-translate-hidden'), 'true');
+  assert.equal(sideTab.querySelector('.agy-beta-translate-body')?.textContent, '正在检查侧面提问上下文。');
+
+  await new Promise(resolve => setTimeout(resolve, 70));
+  await flushMicrotasks();
+  assert.equal(sideStepSpan.textContent, '正在读取侧面提问文件');
+});
+
+test('Composer prediction [Tab] badge darkens on hover and clicking it accepts the suggestion identically to pressing Tab', async t => {
+  const harness = createHarness({
+    enabled: true,
+    language: 'zh-CN',
+    betaComposerPredict: true
+  }, { useFakeTimers: true });
+  const { h, document, api, env, flushMicrotasks } = harness;
+
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+  let focusCalls = 0;
+  editor.focus = () => {
+    focusCalls += 1;
+    document.activeElement = editor;
+  };
+  const editorWrap = h('div', { className: 'relative w-full' }, editor);
+  const inputBox = h('div', { 'data-testid': 'agent-input-box' }, editorWrap);
+  const assistantEl = h('div', { 'data-testid': 'planner-response-text' }, '已修复解析器并更新测试。');
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step' }, '修一下解析器'),
+    h('div', { 'data-testid': 'agent-response' }, assistantEl),
+    inputBox
+  ));
+
+  let inserted = [];
+  document.execCommand = (cmd, _ui, val) => {
+    inserted.push({ cmd, val });
+    if (cmd === 'insertText') editor.textContent = String(val || '');
+    return true;
+  };
+
+  let nextSuggestion = '顺便跑一下单元测试';
+  harness.setRequestHandler(() => ({ ok: true, suggestion: nextSuggestion }));
+
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+
+  // Verify hover/focus-visible/active CSS rules darken both text and border
+  const styleCss = document.head.querySelector('style[data-agy-beta-ai-style]')?.textContent || '';
+  const extractRule = selector => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return styleCss.match(new RegExp(`${escaped}\\{([^}]*)\\}`))?.[1] || '';
+  };
+  const baseRule = extractRule('.agy-beta-ghost-overlay .agy-ghost-tab');
+  assert.match(baseRule, /(?:^|;)cursor:pointer(?:;|$)/);
+  assert.match(baseRule, /(?:^|;)pointer-events:auto(?:;|$)/);
+  assert.match(baseRule, /(?:^|;)transition:[^;]*border-color[^;]*(?:;|$)/);
+  const hoverRule = extractRule('.agy-beta-ghost-overlay .agy-ghost-tab:hover,.agy-beta-ghost-overlay .agy-ghost-tab:focus-visible');
+  assert.match(hoverRule, /(?:^|;)opacity:1(?:;|$)/);
+  assert.match(hoverRule, /(?:^|;)color:var\(--foreground,inherit\)(?:;|$)/);
+  assert.match(hoverRule, /(?:^|;)border-color:var\(--foreground,currentColor\)(?:;|$)/);
+
+  // Trigger prediction and verify [Tab] badge attributes & focus-preserving mousedown/pointerdown
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: editor });
+  await flushMicrotasks();
+
+  let tabBtn = editorWrap.querySelector('[data-testid="agy-predict-accept-trigger"]');
+  assert.ok(tabBtn);
+  assert.equal(tabBtn.tagName, 'BUTTON');
+  assert.equal(tabBtn.getAttribute('type'), 'button');
+  assert.equal(tabBtn.hasAttribute('tabindex'), false);
+  assert.equal(tabBtn.hasAttribute('aria-hidden'), false);
+  assert.equal(tabBtn.textContent, 'Tab');
+  for (const [type, key] of [['keydown', 'Enter'], ['keyup', ' ']]) {
+    const event = { type, key };
+    tabBtn.dispatchEvent(event);
+    assert.equal(event.propagationStopped, true);
+    assert.equal(event.defaultPrevented, false, 'native button activation must still run');
+  }
+
+  for (const eventType of ['mousedown', 'pointerdown']) {
+    let prevented = false;
+    let stopped = false;
+    tabBtn.dispatchEvent({
+      type: eventType,
+      preventDefault() { prevented = true; },
+      stopPropagation() { stopped = true; }
+    });
+    assert.equal(prevented, true, `${eventType} must preventDefault to keep composer focus`);
+    assert.equal(stopped, true, `${eventType} must stopPropagation`);
+  }
+
+  // Case 1: Clicking [Tab] while editor is focused accepts suggestion identically to Tab key
+  document.activeElement = editor;
+  focusCalls = 0;
+  let clickPrevented = false;
+  let clickStopped = false;
+  tabBtn.dispatchEvent({
+    type: 'click',
+    preventDefault() { clickPrevented = true; },
+    stopPropagation() { clickStopped = true; }
+  });
+  assert.equal(clickPrevented, true);
+  assert.equal(clickStopped, true);
+  assert.equal(focusCalls, 0);
+  assert.equal(editor.textContent, '顺便跑一下单元测试');
+  assert.deepEqual(inserted, [{ cmd: 'insertText', val: '顺便跑一下单元测试' }]);
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+  assert.equal(editorWrap.hasAttribute('data-agy-ghost-active'), false);
+  const staleButton = tabBtn;
+
+  // Case 2: Clicking [Tab] while editor is NOT focused focuses editor and still accepts,
+  // whereas pressing Tab while unfocused does not accept.
+  editor.textContent = '';
+  inserted = [];
+  nextSuggestion = '继续核对一下边界条件';
+  assistantEl.textContent = '单元测试全部通过。';
+  harness.setRunning(true);
+  harness.emit();
+  harness.setRunning(false);
+  harness.emit();
+  await flushMicrotasks();
+
+  tabBtn = editorWrap.querySelector('[data-testid="agy-predict-accept-trigger"]');
+  assert.ok(tabBtn);
+  staleButton.click();
+  assert.equal(editor.textContent, '', 'a removed badge must not accept a newer prediction');
+  assert.equal(editorWrap.querySelector('[data-testid="agy-predict-accept-trigger"]'), tabBtn);
+  document.activeElement = document.body;
+  const tabUnfocused = { type: 'keydown', key: 'Tab', shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, isComposing: false, target: document.body };
+  document.dispatchEvent(tabUnfocused);
+  assert.equal(editor.textContent, '');
+  assert.ok(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'));
+
+  const focusEditor = editor.focus;
+  editor.focus = () => {};
+  tabBtn.click();
+  assert.deepEqual(inserted, [], 'a failed focus must not insert into a different editor');
+  assert.equal(editorWrap.querySelector('[data-testid="agy-predict-accept-trigger"]'), tabBtn);
+  editor.focus = focusEditor;
+
+  focusCalls = 0;
+  tabBtn.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  assert.equal(focusCalls, 1);
+  assert.equal(document.activeElement, editor);
+  assert.equal(editor.textContent, '继续核对一下边界条件');
+  assert.deepEqual(inserted, [{ cmd: 'insertText', val: '继续核对一下边界条件' }]);
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+  assert.equal(editorWrap.hasAttribute('data-agy-ghost-active'), false);
+
+  // Case 3: Keyboard Tab while focused continues to work identically
+  editor.textContent = '';
+  inserted = [];
+  nextSuggestion = '现在提交这个改动吧';
+  assistantEl.textContent = '边界条件已全部覆盖。';
+  harness.setRunning(true);
+  harness.emit();
+  harness.setRunning(false);
+  harness.emit();
+  await flushMicrotasks();
+
+  document.activeElement = editor;
+  const tabFocused = { type: 'keydown', key: 'Tab', shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, isComposing: false, target: editor };
+  document.dispatchEvent(tabFocused);
+  assert.equal(tabFocused.defaultPrevented, true);
+  assert.equal(editor.textContent, '现在提交这个改动吧');
+  assert.deepEqual(inserted, [{ cmd: 'insertText', val: '现在提交这个改动吧' }]);
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+});
+
+test('Issue #677: skipped turn-end prediction does not block composer click fallback', async t => {
+  const harness = createHarness({
+    enabled: true,
+    language: 'en',
+    betaComposerPredict: true
+  }, { useFakeTimers: true });
+  const { h, document, api, env, requests, flushMicrotasks } = harness;
+
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const editorWrap = h('div', { className: 'relative w-full' }, editor);
+  const convView = h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step' }, 'Finish task one'),
+    h('div', { 'data-testid': 'agent-response' },
+      h('div', { 'data-testid': 'planner-response-text' }, 'Task one is done.')),
+    h('div', { 'data-testid': 'agent-input-box' }, editorWrap)
+  );
+  document.body.appendChild(convView);
+
+  harness.setRequestHandler((method, params) => {
+    if (method !== 'beta.predictIntent') return { ok: true };
+    return params?.completed
+      ? { ok: true, skipped: true, suggestion: '' }
+      : { ok: true, suggestion: 'Run the follow-up tests' };
+  });
+
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+
+  const predictions = () => requests.filter(r => r.method === 'beta.predictIntent');
+  harness.setRunning(true);
+  harness.emit();
+  harness.setRunning(false);
+  harness.emit();
+  await flushMicrotasks();
+
+  assert.equal(predictions().length, 1);
+  assert.equal(predictions()[0].params.completed, true);
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: editor });
+  await flushMicrotasks();
+  assert.equal(predictions().length, 2);
+  assert.equal(predictions()[1].params.completed, undefined);
+  const ghost = editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]');
+  assert.equal(ghost?.getAttribute('data-agy-ghost-phase'), 'ready');
+  assert.equal(ghost?.querySelector('.agy-beta-ghost-label')?.textContent, 'Run the follow-up tests');
+});
+
+test('Issue #677: attempted failed turn-end prediction dedupes composer clicks while manual refresh still works', async t => {
+  const harness = createHarness({
+    enabled: true,
+    language: 'en',
+    betaComposerPredict: true
+  }, { useFakeTimers: true });
+  const { h, document, api, env, requests, flushMicrotasks } = harness;
+
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const editorWrap = h('div', { className: 'relative w-full' }, editor);
+  const convView = h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step' }, 'Finish task one'),
+    h('div', { 'data-testid': 'agent-response' },
+      h('div', { 'data-testid': 'planner-response-text' }, 'Task one is done.')),
+    h('div', { 'data-testid': 'agent-input-box' }, editorWrap)
+  );
+  document.body.appendChild(convView);
+
+  harness.setRequestHandler((method, params) => {
+    if (method !== 'beta.predictIntent') return { ok: true };
+    if (params?.completed) return { ok: false, skipped: false, suggestion: '', attempted: true };
+    if (params?.forceRefresh) return { ok: true, suggestion: 'Refreshed suggestion' };
+    return { ok: true, suggestion: 'Unexpected composer fallback' };
+  });
+
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+
+  const predictions = () => requests.filter(r => r.method === 'beta.predictIntent');
+  harness.setRunning(true);
+  harness.emit();
+  harness.setRunning(false);
+  harness.emit();
+  await flushMicrotasks();
+  assert.equal(predictions().length, 1);
+  assert.equal(predictions()[0].params.completed, true);
+
+  // The attempted completion already deduped this turn, so clicking the empty composer must not spam retries.
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: editor });
+  await flushMicrotasks();
+  assert.equal(predictions().length, 1);
+
+  // Manual refresh still overrides the dedupe and mounts a fresh suggestion.
+  const refresh = editorWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]');
+  assert.ok(refresh);
+  refresh.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await flushMicrotasks();
+  assert.equal(predictions().length, 2);
+  assert.equal(predictions()[1].params.forceRefresh, true);
+  const ghost = editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]');
+  assert.equal(ghost?.getAttribute('data-agy-ghost-phase'), 'ready');
+  assert.equal(ghost?.querySelector('.agy-beta-ghost-label')?.textContent, 'Refreshed suggestion');
+});
+
+test('Issue #677: next turn skipped completion does not inherit observed from a previous success', async t => {
+  const harness = createHarness({
+    enabled: true,
+    language: 'en',
+    betaComposerPredict: true
+  }, { useFakeTimers: true });
+  const { h, document, api, env, requests, flushMicrotasks } = harness;
+
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const editorWrap = h('div', { className: 'relative w-full' }, editor);
+  const assistantEl = h('div', { 'data-testid': 'planner-response-text' }, 'Task one is done.');
+  const convView = h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step' }, 'Finish task one'),
+    h('div', { 'data-testid': 'agent-response' }, assistantEl),
+    h('div', { 'data-testid': 'agent-input-box' }, editorWrap)
+  );
+  document.body.appendChild(convView);
+
+  let completedCount = 0;
+  harness.setRequestHandler((method, params) => {
+    if (method !== 'beta.predictIntent') return { ok: true };
+    if (params?.completed) {
+      completedCount += 1;
+      return completedCount === 1
+        ? { ok: true, suggestion: 'First completion suggestion' }
+        : { ok: true, skipped: true, suggestion: '' };
+    }
+    return { ok: true, suggestion: 'Fallback after skipped completion' };
+  });
+
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+
+  const predictions = () => requests.filter(r => r.method === 'beta.predictIntent');
+
+  // Turn 1 completion succeeds and is marked observed.
+  harness.setRunning(true);
+  harness.emit();
+  harness.setRunning(false);
+  harness.emit();
+  await flushMicrotasks();
+  assert.equal(predictions().length, 1);
+  assert.equal(completedCount, 1);
+  let ghost = editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]');
+  assert.equal(ghost?.querySelector('.agy-beta-ghost-label')?.textContent, 'First completion suggestion');
+
+  // Turn 2 completion is skipped; it must not inherit observed from turn 1.
+  assistantEl.textContent = 'Task two is done.';
+  harness.setRunning(true);
+  harness.emit();
+  harness.setRunning(false);
+  harness.emit();
+  await flushMicrotasks();
+  assert.equal(predictions().length, 2);
+  assert.equal(predictions()[1].params.completed, true);
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+
+  // Clicking the empty composer triggers the fallback prediction for turn 2.
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: editor });
+  await flushMicrotasks();
+  assert.equal(predictions().length, 3);
+  assert.equal(predictions()[2].params.completed, undefined);
+  ghost = editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]');
+  assert.equal(ghost?.getAttribute('data-agy-ghost-phase'), 'ready');
+  assert.equal(ghost?.querySelector('.agy-beta-ghost-label')?.textContent, 'Fallback after skipped completion');
 });

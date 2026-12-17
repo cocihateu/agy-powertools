@@ -8,7 +8,7 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.38%2B-0f172a" height="20" alt="Antigravity 2.33-2.38+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.41%2B-0f172a" height="20" alt="Antigravity 2.33-2.41+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
@@ -128,7 +128,7 @@ Powertools duy trì hai kênh phát hành là **Ổn định (Stable)** và **Be
 
 | Hạng mục | Ổn định (Stable) | Beta |
 | --- | --- | --- |
-| Nhánh phiên bản | `v2.19.x` | `v2.20.0-beta.x` |
+| Nhánh phiên bản | `v2.20.x` | `v2.21.0-beta.x` |
 | Kênh mặc định | Bật sẵn khi cài mới | Chủ động chuyển trong Cài đặt |
 | Nhịp phát hành | Ổn định hơn, tập trung vào bản sửa đã kiểm chứng và tương thích ứng dụng | Thường xuyên hơn, đưa tính năng mới ra sớm để hoàn thiện |
 | Phù hợp cho | Công việc hằng ngày cần hành vi ổn định | Trải nghiệm sớm tính năng mới và đóng góp phản hồi |
@@ -139,9 +139,15 @@ Powertools duy trì hai kênh phát hành là **Ổn định (Stable)** và **Be
 2. Đổi **Kênh cập nhật** sang **Beta** hoặc **Ổn định (Stable)**, sau đó nhấn **Kiểm tra cập nhật** để cài đặt.
 3. Khi chuyển từ Beta về Stable, plugin **không ép hạ phiên bản**. Bản dựng hiện tại sẽ được giữ nguyên cho tới khi có phiên bản Stable mới hơn được phát hành. Việc chuyển kênh giữ nguyên cài đặt, tài khoản đã lưu và lịch sử sử dụng cục bộ.
 
-### Các tính năng hiện chỉ có trên v2.20 Beta
+### Điểm mới trong v2.21 Beta
 
-Những tính năng sau hiện có trong `v2.20.0-beta.x` và sẽ được đưa lên bản Stable sau khi kiểm chứng ổn định:
+- **Thư viện prompt** được bật mặc định. Chèn prompt từ menu `+` của khung nhập hoặc nhấp chuột phải vào văn bản đã chọn để lưu.
+- **Sắp xếp dự án và xem trước viền sáng**: sắp xếp tự nhiên các dự án ở thanh bên theo số đứng đầu (đổi tăng dần/giảm dần một chạm và tự đưa vào đúng chỗ) kèm xem trước trực tiếp viền sáng trong phần cài đặt.
+- **Nâng cấp tác nhân phụ bên ngoài**: tùy chọn tách Git worktree riêng với công cụ xem diff, hợp nhất và dọn dẹp; hỗ trợ ảnh cục bộ và thư mục kỹ năng chỉ đọc cho tác nhân Direct-API; dừng tác vụ đang chạy theo yêu cầu.
+
+### Điểm nổi bật trong v2.20.0 Stable
+
+Các tính năng sau từ `v2.20.0-beta.x` hiện đã có trong bản `v2.20.0` Stable (tính năng thử nghiệm mới sẽ có trước trên `v2.21.0-beta.x`):
 
 - **Không gian làm việc và xem trước ngoại tuyến**: Thanh trạng thái Git và chuyển nhánh phía trên khung nhập (mở thư mục làm việc, tìm và chuyển nhánh cục bộ, nhận diện worktree đang dùng, mặc định tắt); xem trước tài liệu Office ngoại tuyến cho `.xlsx`, `.csv`, `.tsv` và `.docx` (mặc định tắt); xem trước tệp HTML cục bộ trong trình duyệt tích hợp (mặc định tắt).
 - **Trợ lý AI và tác nhân phụ bên ngoài**: Bổ sung backend **Claude Code CLI** cục bộ cho tác nhân phụ bên ngoài; bộ chọn nhiều cột hợp nhất cho nhà cung cấp, mô hình và mức độ suy luận; công cụ cải thiện lời nhắc trong khung nhập (mặc định `Alt+Shift+E`, hỗ trợ ghi phím tắt tùy chỉnh và khôi phục một chạm, mặc định tắt); tùy chọn ngôn ngữ đích dịch độc lập và lời nhắc dịch tiêu đề thanh bên tùy chỉnh.
@@ -198,6 +204,8 @@ sh ./install.sh
 
 Cài đặt lại giữ nguyên cấu hình đã lưu và không đóng cưỡng bức Antigravity. Sau khi xong việc, hãy khởi động lại Antigravity; mục **Powertools** sẽ xuất hiện ở thanh bên trái. Trên macOS, mở ứng dụng gốc sẽ tự khởi chạy lại một lần kèm cờ gỡ lỗi khi cần, hoặc bạn có thể tạo ứng dụng khởi chạy trực tiếp tại `~/Applications/Antigravity (Powertools).app` trong Cài đặt (nếu ghim lên Dock, ứng dụng gốc có chữ ký sẽ mở thành một biểu tượng Dock riêng do cơ chế khớp Bundle ID của macOS; bạn có thể xóa trình khởi chạy bất kỳ lúc nào trong **Cài đặt -> Hệ thống** hoặc kéo vào Thùng rác).
 
+Ở lần khởi động đầu tiên sau khi cập nhật, Powertools chuyển bộ nhớ đệm thống kê sử dụng của các nguồn đã bật sang `db-events-cache.sqlite` và `usage-history-cache.sqlite`. Sau khi chuyển thành công từng tệp, Powertools giữ lại tệp JSON gốc dưới dạng `*.json.migrated.bak` để các hệ thống không hỗ trợ SQLite có thể đọc được. Nếu quá trình bị gián đoạn hoặc thư mục ở chế độ chỉ đọc, Powertools sẽ thử lại khi khởi động hoặc làm mới dữ liệu. Cơ sở dữ liệu hội thoại gốc không thay đổi.
+
 ### Cập nhật và gỡ cài đặt
 
 - **Cập nhật trong ứng dụng**: Vào **Powertools -> Cài đặt -> Giới thiệu -> Kiểm tra cập nhật** rồi nhấn **Cài đặt bản cập nhật**. Gói cập nhật được kiểm tra SHA-256 và tự động hoàn tác nếu khởi động gặp lỗi.
@@ -245,7 +253,8 @@ Tất cả tùy chọn áp dụng trực tiếp trên 6 tab phân loại trong *
 | Cài đặt | Mặc định | Mô tả |
 | --- | --- | --- |
 | Gộp nguồn sử dụng bên ngoài | Bật CLI / còn lại tắt | Gộp mức dùng `agy` CLI; bản Beta thêm công tắc CLI riêng, T3 Code ACP cục bộ và mô hình kiểm tra an toàn |
-| Cơ sở chi phí / Đơn vị token / Tiền tệ | Tiêu chuẩn / `K/M/B` / `USD` | Chọn bảng giá tiêu chuẩn/khuyến mãi, đơn vị rút gọn quốc tế hoặc tiếng Trung và 16 loại tiền tệ theo tỷ giá trực tiếp |
+| Đơn vị token / Tiền tệ | `K/M/B` / `USD` | Ước tính theo giá API tiêu chuẩn công khai, với đơn vị rút gọn quốc tế hoặc tiếng Trung và 16 loại tiền tệ theo tỷ giá hiện tại |
+| Thư viện prompt | Bật | Chọn “Chèn prompt” trong menu `+` của khung nhập. Nhấp chuột phải vào văn bản đã chọn rồi chọn “Lưu làm prompt” |
 | Vòng ngữ cảnh / Tốc độ và thống kê | Bật | Phân tách ngữ cảnh và đồng hồ tốc độ với kiểu màu ngữ nghĩa, màu trầm hoặc chỉ biểu tượng |
 | Chỉ báo hạn mức khung nhập | Tắt | Hiển thị hạn mức `Tự động`, `5 giờ`, `Tuần` hoặc vòng kép đồng tâm `5 giờ + Tuần` cạnh vòng ngữ cảnh |
 | Tiến độ tác vụ / Hạn mức trong Tổng quan | Bật / Tắt | Quả cầu 3D (bật/tắt riêng được), thanh tiến độ 20 chấm, danh sách bước và hạn mức tài khoản hoặc Codex |
@@ -309,64 +318,228 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 
 - **[agy-supplier-models](https://github.com/holoiallo/agy-supplier-models)** (bởi [`@holoiallo`](https://github.com/holoiallo), [Releases](https://github.com/holoiallo/agy-supplier-models/releases)): Tái sử dụng cấu hình nhà cung cấp tùy chỉnh của Powertools để đưa mô hình bên thứ ba vào bộ chọn mô hình gốc cho hội thoại chính và gọi công cụ.
 - **[agy-colab-panel](https://github.com/cyscjl/agy-colab-panel)** (bởi [`@cyscjl`](https://github.com/cyscjl), [Releases](https://github.com/cyscjl/agy-colab-panel/releases)): Hiển thị số dư CU của Google Colab và mức dùng RAM/GPU ngay trong Antigravity, hỗ trợ giữ kết nối nền và tự động xếp hàng.
+- **[agy-powertools-mods-windows-tray](https://github.com/Arcueid77/agy-powertools-mods-windows-tray)** (bởi [`@Arcueid77`](https://github.com/Arcueid77), [Releases](https://github.com/Arcueid77/agy-powertools-mods-windows-tray/releases)): Tiện ích khay hệ thống tùy chọn cho Windows x64 giúp ẩn các cửa sổ Antigravity đã thu nhỏ vào khay hệ thống và khôi phục khi cần.
+- **[agy-powertools-mods-agent-commander](https://github.com/buguoshixc/agent-commander)** (bởi [`@buguoshixc`](https://github.com/buguoshixc), [Releases](https://github.com/buguoshixc/agent-commander/releases)): Kết nối các agent lập trình ACP/CLI cục bộ (DSH, Qoder Desktop/CLI, OpenCode, Gemini CLI) vào subagent của Powertools và MCP chính thức.
 
-**Phát triển tiện ích đồng hành**: Xem chi tiết tại [Hướng dẫn phát triển plugin đồng hành](COMPANION_PLUGINS.md). Tiện ích mới cần tuân theo quy ước đặt tên thư mục và ID `agy-powertools-mods-<slug>`, cài song song trong `~/.gemini/config/plugins/` mà không sửa tệp của Powertools, gắn thuộc tính `data-agy-ext-root` cho nút DOM gốc được chèn vào và chỉ đọc các biến CSS chủ đề cùng siêu dữ liệu nhà cung cấp dùng chung. Sau khi hoàn tất, bạn có thể mở pull request thêm mục vào `plugins/registry.json` để xuất hiện trong danh mục Cài đặt.
+**Phát triển tiện ích đồng hành**: Xem chi tiết tại [Hướng dẫn phát triển plugin đồng hành](COMPANION_PLUGINS.md).
 
 ---
 
 ## Lịch sử phiên bản
 
-### v2.20.0-beta.19
+### v2.21.0-beta.12
 
 **Tính năng mới**
-- **context** Bổ sung công tắc tùy chọn **Đổi giới hạn ngữ cảnh theo phiên** (**Cài đặt -> Hệ thống & Cập nhật -> Ngữ cảnh (Thử nghiệm)**, mặc định tắt), hiển thị bộ chọn `Chung / 256K / 500K / 1M` trong cửa sổ vòng ngữ cảnh và cách ly chặt theo `cascadeId` để không ảnh hưởng Swarm nền (#417)
-- **subagents** Ra mắt Giao thức Bộ điều hợp Tác nhân phụ Đồng hành v1 (`subagent-adapter.json` qua NDJSON stdio) giúp plugin cộng đồng kết nối Cursor CLI, Aider, OpenCode hoặc agent cục bộ khác vào Tác nhân phụ và MCP chính thức; tuyệt đối không tự dò hay chạy cho đến khi người dùng bật tin cậy trong **Plugin cho Powertools** (xem `docs/COMPANION_PLUGINS.md`, #406)
-- **usage** Bổ sung nguồn thống kê Orca ACP chỉ đọc (**Cài đặt -> Tổng quan & Mức dùng**, mặc định tắt) cùng giải mã workspace protobuf field-7 và sửa lỗi gán nguồn bản lưu ngoài mồ côi (PR #413)
-
-**Sửa lỗi và cải thiện**
-- **windows** Gia cố trình cập nhật trên Windows: tách tiến trình nền để đóng ngay cửa sổ `cmd.exe` đen, tránh bị Antigravity 2.38+ `taskkill /T` ngắt nhầm bằng cơ chế double-fork, kiểm tra sớm Node >= 22.13 và tự lùi sang phương án kế tiếp khi lỗi (PR #418)
-- **settings** Giữ chỗ cố định cho nút khôi phục mặc định của từng nhóm cài đặt để giao diện không còn bị giật nhảy khi bật tắt tùy chọn
-
-### v2.20.0-beta.18
+- **ssh** Hỗ trợ triển khai và chạy tác tử phụ bên ngoài trọn gói trên máy chủ SSH từ xa với hộp thoại xác nhận rõ ràng, quyền mặc định chỉ đọc, đồng bộ cập nhật và gỡ bỏ một chạm (PR #644)
+- **ssh** Thêm tùy chọn đường dẫn ứng dụng SSH cục bộ chỉ hiển thị trong môi trường SSH và WSL, mặc định tự động dò tìm và không đồng bộ sang thiết bị khác (#672, PR #688)
+- **plugins** Thêm Overview Memo (ghi chú cục bộ trên bảng Tổng quan) vào danh mục tiện ích cộng đồng (PR #643)
 
 **Sửa lỗi**
-- **overview** Sửa lỗi thứ tự React Hooks (lỗi `#310`, màn hình trắng) khi khởi động lạnh trang Tổng quan và Sử dụng theo dự án từ `v2.20.0-beta.17` (#412, PR #410, PR #419)
-- **subagents** Sửa vòng lặp tự xóa bộ nhớ đệm chữ ký khi vượt 400 tác tử con và tình trạng quá tải bộ nhớ đệm Sidecar trong hội thoại Swarm dài (PR #411)
-- **accounts** Tự động cách ly khe thông tin đăng nhập bị lẫn sau khi chuyển tài khoản trễ, chặn xung đột email ngoài và JWT, đồng thời làm rõ nút thành **Dùng tài khoản hiện tại** (#405)
-- **progress** Xóa trạng thái `running` tồn đọng sau khi khởi động lại và đánh dấu hoàn tất trên đĩa cho các lượt `notify_user` chặn (#389)
-- **i18n** Cho phép `custom-i18n.json` ghi đè mục tiếng Trung tích hợp và tinh chỉnh thuật ngữ Git (`Local Checkout`, `Worktree`, `Diff`) (#409)
+- **update** Khi nâng cấp ứng dụng làm hỏng giao diện do không tương thích, tiến trình nền có thể tự kiểm tra và cài bản sửa lỗi cùng phiên bản chính, kèm cơ chế chờ khi bị giới hạn và chống vòng lặp hoàn tác (PR #667)
+- **accounts** Hỗ trợ nhập xuất định dạng thông tin đăng nhập hợp nhất từ Antigravity 2.40+ và cho phép xác nhận tiếp nhận tài khoản hệ thống hiện tại sau khi công cụ bên ngoài chuyển tài khoản (#668, PR #669)
+- **accounts** Đồng bộ tài khoản Antigravity được chọn trong Orca sau khi chuyển đổi để Orca không khôi phục ngược thông tin đăng nhập cũ khi khởi chạy (#675, PR #676)
+- **ssh** Tải tài nguyên giao diện theo từng khối trên cửa sổ SSH và WSL2 đồng thời giữ lại lỗi ban đầu, khắc phục lỗi không gắn được giao diện do vượt giới hạn kích thước (#672, PR #686)
+- **sidebar** Sửa lỗi thay đổi số hội thoại hiển thị mặc định của dự án không có tác dụng và lỗi định vị thanh bên đã bản địa hóa, tự thu gọn nhóm đã mở khi đổi giới hạn (#671, PR #674)
+- **composer** Thử lại khi nhật ký hội thoại ghi chậm sau lúc trả lời xong để dự đoán ý định kích hoạt ổn định mà không chặn bấm chọn ô nhập hay dùng nhầm lượt cũ (#677, PR #687)
+- **subagents** Khôi phục thử lại trường token đầu ra của OpenAI, giữ nguyên lỗi giới hạn tốc độ và xác thực khi có ảnh, đồng thời sửa logic proxy của Claude (#680, PR #683)
+- **translation** Hủy ngay các yêu cầu song song còn lại khi một tác vụ dịch tóm tắt AI theo lô gặp lỗi và đếm đầy đủ chữ cái Unicode trong tiêu đề (#681, PR #684)
+- **sync** Sửa lỗi lọc thư mục bổ sung khi đồng bộ đa thiết bị, đặt lại sai thời gian chờ làm mới, xung đột lúc dừng tiến trình và dọn thư mục không rỗng trên Windows (#682, PR #685)
+- **windows** Mở rộng quét lối tắt Windows sang màn hình nền chuyển hướng, thư mục công cộng và khởi động cùng hệ thống; khi khôi phục chỉ gỡ tham số do Powertools thêm vào (#547, PR #690)
+- **perf** Tái sử dụng kết quả thống kê cũ khi bộ nhớ đệm hết hạn mà dữ liệu không đổi, tránh dựng lại hàng loạt bộ nhớ đệm phía sau (#679)
+- **perf** Giải phóng nhãn thời gian đã gỡ khỏi trang, thu hẹp phạm vi quét menu lời nhắc và tự động thu gọn, đồng thời đọc ngược hai lượt gần nhất cho dự đoán ý định (#678)
 
-**Cải thiện giao diện**
-- **sidebar** Đồng bộ phông chữ, màu chữ, lề ngang, mũi tên bên phải và khoảng cách không viền của nhóm Chưa đọc / Đang chạy với thanh bên gốc (#416)
-- **progress** Thu gọn mặc định chuỗi gọi công cụ trong thẻ tiến độ ngay cả khi không có danh sách tác vụ, có thể bấm để mở rộng (PR #415)
-- **composer** Gỡ bỏ giới hạn chiều rộng cố định của thanh Git trên ô nhập và chuyển sang bố cục `flex-wrap` như gốc (PR #414)
-- **events** Giữ nguyên nhãn nguồn `App`, `CLI` và `T3 Code` trong Tổng quan và Sự kiện yêu cầu mà không dịch nhầm
-
-### v2.20.0-beta.17
+### v2.21.0-beta.11
 
 **Tính năng mới**
-- **overview** Thêm các dòng con thu gọn để so sánh biến thể định tuyến trong bảng thống kê mô hình và lọc chính xác sang Sự kiện yêu cầu (#392, PR #402)
-- **composer** Thêm nút làm mới nội tuyến cho dự đoán nhập liệu ngay cạnh Tab khi có gợi ý và ở góc trên bên phải khi ô nhập trống, tự ẩn ngay khi bắt đầu gõ (PR #404)
-- **plugins** Đưa Antigravity Windows Tray vào danh mục tiện ích đồng hành (PR #400)
+- **ui** Hiển thị thống kê cuối mỗi lượt trả lời (mô hình, token, tỷ lệ bộ nhớ đệm và chi phí ước tính) trong hội thoại phụ (#657, PR #628)
 
-**Sửa lỗi và cải tiến**
-- **proxy** Sửa lỗi proxy độc lập không cần TUN trên Windows ngừng hoạt động sau khi nâng cấp lên Antigravity v2.38 (#399)
-- **ssh** Sửa lỗi lưu lượng SSH tăng cao liên tục khi phát trực tuyến hội thoại dài và cửa sổ truy vấn hạn mức từ xa bị thiếu (#398, PR #407)
-- **dashboard** Giảm dung lượng truyền tải bảng thống kê và tăng tốc lọc bảng Sự kiện yêu cầu khi lịch sử lớn (#387, PR #401)
-- **composer** Che thông tin nhạy cảm trước khi cắt ngắn ngữ cảnh dự đoán và tách bộ nhớ đệm theo từng điểm cuối cùng khóa API (PR #404)
+**Sửa lỗi**
+- **perf** Chuyển bộ nhớ đệm mức sử dụng và sự kiện sang lưu tăng dần bằng cơ sở dữ liệu cục bộ thay vì ghi lại toàn bộ tệp sau mỗi yêu cầu mới, tự động chuyển đổi và giữ bản sao lưu tệp cũ (#658, PR #659)
+- **accounts** Hỗ trợ định dạng thông tin đăng nhập hợp nhất từ Antigravity 2.40 trở lên cho môi trường cục bộ, SSH và WSL2 (PR #655)
+- **accounts** Nhận biết chuyển đổi tài khoản cục bộ mà không cần dựa vào yêu cầu làm mới hạn mức, tránh ghi nhầm mức sử dụng giữa các tài khoản (#632, PR #633)
+- **ui** Không còn tự động bật lớp phủ Tổng quan che nội dung trò chuyện khi chuyển hội thoại trong cửa sổ hẹp hoặc chia đôi (#654, PR #664)
+- **ui** Giữ ổn định chiều cao dòng và kiểu hiển thị cho nhóm đang chạy và chưa đọc ở thanh bên khi cuộn danh sách hội thoại dài (PR #630)
+- **composer** Giữ nguyên dự đoán ý định đã sẵn sàng khi bấm lại vào ô nhập thay vì tính lại và ghi đè (#652)
+- **subagents** Giữ lại kích thước ngữ cảnh đã đo khi tiếp tục phiên tác tử phụ bên ngoài dài để tránh nén nhầm, đồng thời tăng tốc nén ngữ cảnh lớn bằng xử lý song song có giới hạn (#634)
+- **subagents** Giữ thông báo khi tác tử phụ bên ngoài chạm giới hạn số bước và hiển thị thời lượng lượt chạy hiện tại thay vì tổng thời gian phiên khi tiếp tục (#635, PR #639)
+- **update** Cải thiện độ ổn định cập nhật trong ứng dụng trên Windows nhờ giữ cơ chế môi trường dự phòng, đọc biến môi trường proxy và kéo dài thời gian chờ tải trên mạng chậm (#626, PR #631)
+- **windows** Sửa lỗi móc đánh thức nền trên Windows và tự động khôi phục móc cũ khi khởi động (PR #629)
+- **wsl** Mở đúng thư mục tương ứng trong Windows File Explorer khi chọn mở thư mục chứa tệp từ môi trường WSL (#650)
+- **ssh** Kéo dài thời gian chờ làm mới thống kê SSH từ xa và gộp các yêu cầu trùng lặp chạy đồng thời để giảm báo lỗi sai (#636)
+- **macos** Tránh nhận nhầm cửa sổ macOS cục bộ là phiên SSH từ xa khi thừa hưởng biến môi trường SSH từ terminal (PR #663)
+- **i18n** Tinh chỉnh nhãn giao diện tiếng Trung và tiếng Anh để phân biệt rõ thao tác worktree và hội thoại, đồng thời sửa lỗi bản dịch dự phòng và số ít số nhiều (PR #641, PR #642)
 
-### v2.20.0-beta.16
+### v2.21.0-beta.10
 
-**Bản địa hóa và phân biệt menu**
-- Bản địa hóa các mục menu con Fork gốc của Antigravity v2.38 (`Fork in Current Folder`, `Fork in New Git Worktree` và chú giải) trên cả 13 ngôn ngữ giao diện.
-- Gắn nhãn các thao tác phân nhánh riêng của Powertools trong menu chuột phải thanh bên và cuối mỗi phản hồi thành **Fork hội thoại (Powertools)** và **Tạo Branch sang hội thoại mới (Powertools)** để phân biệt với mục Fork gốc, đồng thời cập nhật mô tả trong Cài đặt về khả năng hỗ trợ hội thoại có tác nhân phụ và tự động đánh số tiêu đề nhánh.
-
-**Tài liệu và ghi chú phát hành trong ứng dụng**
-- Bổ sung hỗ trợ ghi chú phát hành tiếng Thái (`docs/README_TH.md`) trong **Cài đặt -> Giới thiệu**, làm mới ảnh chụp màn hình thực tế trên cả 13 hướng dẫn ngôn ngữ, đồng thời bổ sung hướng dẫn Stable và Beta cùng liên kết Hướng dẫn phát triển plugin đồng hành.
+**Sửa lỗi**
+- **native** Hỗ trợ Antigravity 2.41.0 và 2.41.1, khắc phục lỗi chú thích nổi và danh sách hội thoại thanh bên khiến giao diện tiện ích không tải được sau khi nâng cấp (#648, #660, PR #651, PR #653)
+- **stability** Dừng nạp lại kịch bản giao diện liên tục khi gặp lỗi tương thích, tránh tình trạng bộ nhớ tăng dần hoặc ứng dụng bị thoát đột ngột (#661, PR #662)
 
 <details>
-<summary>Các bản Beta trước đó (v2.20.0-beta.1 - v2.20.0-beta.15)</summary>
+<summary>v2.21.0-beta.9 / v2.20.0</summary>
 
+### v2.21.0-beta.9
+
+**Tính năng mới**
+- **quota** Thêm biểu đồ cột lịch sử hạn mức gói có thể thu gọn trong trang Tài khoản và hạn mức, mặc định thu gọn hiển thị ước tính chu kỳ trước và khi mở rộng cho phép so sánh chi phí cùng số token theo tuần hoặc theo 5 giờ (#620)
+
+**Sửa lỗi**
+- **macos** Giữ nguyên tham số cổng gỡ lỗi và proxy khi tự khởi động lại hoặc chuyển tài khoản trên macOS để tránh vòng lặp khởi động lại (#623)
+- **perf** Tạm dừng hiệu ứng ánh sáng ở ô nhập khi thẻ bị ẩn, cuộn ra khỏi khung nhìn hoặc cửa sổ mất tiêu điểm và tuân thủ giới hạn tốc độ khung hình để giảm tải GPU (#625)
+
+### v2.21.0-beta.8
+
+**Tính năng mới**
+- **usage** Tự động phát hiện các phiên Antigravity do Kettu quản lý và phân bổ mức dùng theo từng tài khoản (#612)
+- **update** Cho phép cập nhật tiện ích qua biến môi trường khi `~/.gemini` là kho lưu trữ Git dotfiles (#607, #616)
+
+**Sửa lỗi**
+- **ui** Ngăn dấu ngã đơn trong câu trả lời (như khoảng số) bị gạch ngang nhầm, vẫn giữ nguyên gạch ngang hai dấu ngã chuẩn (#618)
+- **perf** Tránh ghi đè toàn bộ tệp bộ nhớ đệm mức dùng và mẫu hạn mức lặp đi lặp lại khi rảnh (#617)
+- **usage** Gộp nhiều thư mục phiên của Orca mới thành một nguồn duy nhất và khôi phục phân bổ tài khoản cho các phiên cũ (#608, #609)
+- **composer** Chuyển tệp văn bản, mã nguồn và nhật ký dán từ máy thành tham chiếu đường dẫn giống kéo thả gốc (#597)
+- **drafts** Nới lỏng kiểm tra xác nhận gửi và không tự điền lại tin nhắn đã gửi để giảm cảnh báo nhầm và bản nháp lặp (#606)
+- **translation** Cô lập văn bản gốc khi dịch quá trình suy nghĩ và loại bỏ đầu ra lệch hướng để không làm hỏng bộ nhớ đệm (#604, #610)
+- **subagents** Hỗ trợ chọn mức suy luận persistent cho GPT-6.3 Astra và nhận diện trong tự động chọn mức nhẹ (#605, #613)
+- **i18n** Áp dụng từ điển tùy chỉnh (`custom-i18n.json`) cho lời chào và gợi ý trên màn hình chính (#614)
+- **windows** Sửa lỗi phát hiện tiến trình khi tên người dùng Windows chứa ký tự không phải ASCII hoặc dấu ngoặc (#606, #615)
+- **privacy** Che giấu thêm tiêu đề xác thực Basic và khóa truy cập bí mật (#570, #571)
+
+### v2.21.0-beta.7
+
+**Tính năng mới**
+- **translation** Chọn Google, Microsoft hoặc mô hình AI tùy chỉnh. Chỉ chế độ dịch miễn phí tự động mới chuyển giữa Google và Microsoft (#444)
+- **subagents** Tắt tìm kiếm web tích hợp riêng cho từng nhà cung cấp tùy chỉnh (#595)
+- **plugins** Thêm tiện ích Pi CLI vào danh sách cộng đồng (#493)
+
+**Sửa lỗi**
+- **accounts** Giữ nguyên tài khoản và ghi chú khi không đọc được danh sách tài khoản (#581, #600)
+- **native** Sửa lỗi kết nối lại liên tục khi mở cửa sổ quá lâu (#572)
+- **macOS / Linux** Sửa lỗi không thể kích hoạt nền hoặc tự mở cửa sổ sau khi cập nhật trên macOS và Linux (#584)
+- **update** Tắt kiểm tra cập nhật sẽ hủy cài đặt tự động đang chờ, đồng bộ cài đặt giữa các cửa sổ và giảm thông báo lỗi sai (#582)
+- **composer** Giữ tham chiếu tệp và dòng mới khi sửa tin nhắn cũ, không ghi đè bản nháp nếu gửi lại thất bại (#579)
+- **progress** Tiếp tục hiển thị công cụ chạy song song và xóa lỗi cùng tác vụ của lượt trước (#576)
+- **usage** Tính cả phiên từ phiên bản Orca mới, sửa tên mô hình cũ và chi tiết sử dụng (#583, #598, #599)
+- **translation** Các yêu cầu dịch đang chạy không còn ghi lại kết quả sau khi xóa bộ nhớ đệm (#578)
+- **ui** Giữ ổn định vị trí các số ở thanh dưới, dùng màu chủ đề cho thanh bên và đồng bộ cỡ chữ thống kê với trình đơn gốc (#569, #596, #601)
+- **drafts** Bản nháp cũ không ghi đè bản mới hoặc xuất hiện lại sau khi xóa. Giữ bản lưu cuối khi văn bản quá dài và cho phép khôi phục thủ công nếu chưa rõ trạng thái gửi (#580)
+- **prompts** Bảo vệ thư viện câu lệnh không đọc được, tránh thao tác nhầm khi nhập chữ và hiển thị số mục thực sự đã nhập (#577)
+
+### v2.21.0-beta.6
+
+**Sửa lỗi**
+- **native** Hỗ trợ Antigravity 2.40.0. Sửa lỗi giao diện plugin không hiện và bị kẹt ở bước chờ cửa sổ Antigravity sau khi cập nhật (#573, PR #591)
+
+### v2.21.0-beta.5
+
+**Tính năng mới**
+- **accounts** Khi thêm tài khoản, nếu trình duyệt không tự hoàn tất đăng nhập, bạn có thể dán liên kết callback localhost trên thanh địa chỉ để tiếp tục
+- **accounts** Có thể xuất tài khoản trên máy này ra tệp và nhập vào máy khác, chọn tài khoản khi xuất và khi nhập. Tài khoản đã nhập được kiểm tra ở lần chuyển đầu tiên, nếu không hợp lệ sẽ quay lại tài khoản trước đó (Windows)
+- **accounts** Thiết kế lại hộp thoại thêm tài khoản, giờ sẽ liệt kê các tài khoản có trong tệp đã chọn
+- **subagents** Có thể gửi thêm chỉ dẫn cho tác tử con bên ngoài đang chạy mà không cần dừng lại, và tác tử con có thể hỏi cuộc trò chuyện chính khi cần quyết định (PR #555)
+- **ui** Thêm nút khởi động lại Antigravity vào bảng nhanh và trang đầy đủ (PR #558)
+- **plugins** Thêm Agent Team và Follow-up Suggestion Cards vào danh sách plugin cộng đồng (PR #557, PR #563)
+
+**Sửa lỗi**
+- **composer** Sửa lỗi tin nhắn đã gửi bị điền lại vào ô nhập khi quay lại cuộc trò chuyện (#516, #564, #565, PR #550)
+- **codex** Sửa lỗi Codex bản Microsoft Store bị báo là chưa cài đặt khi việc phát hiện mất quá nhiều thời gian (#568)
+- **update** Sửa lỗi cập nhật trong ứng dụng lần nào cũng thất bại với thông báo đang có bản cập nhật chạy (#475)
+- **accounts** Hộp xác nhận khi bật chuyển đổi nhiều tài khoản giờ nêu rõ rằng luân phiên tài khoản để vượt giới hạn sử dụng có thể vi phạm Điều khoản dịch vụ của Google (#567)
+- **macos** Sửa lỗi mọi lệnh gọi công cụ MCP bị chặn sau khi cài đặt trên macOS (#554, PR #562)
+- **ui** Sửa lỗi nút chế độ giọng nói vẫn hiển thị khi đã bật tùy chọn ẩn nút này (#559, PR #560)
+- **subagents** Bỏ khung xanh vuông xuất hiện khi chọn ô nhập liệu ở thanh bên tác tử con (#553)
+- **launcher** Thông báo khi khởi động giờ nêu đúng lý do là lần này Powertools không được tải cùng Antigravity, thay vì báo đã cập nhật (#547)
+- **ssh** Trên SSH ưu tiên Node từ xa có hỗ trợ thống kê; nếu quá cũ, phần thống kê phiên sẽ đề nghị nâng lên Node.js 22.13 trở lên (#539)
+- **outline** Sửa lỗi các chấm điều hướng trong Tổng quan và thanh bên bị lệch ở các cuộc trò chuyện có chỉnh sửa tại chỗ hoặc quay lui (#561)
+- **quota** Sửa lỗi ước tính 100% hạn mức tuần ra thấp hơn nhiều so với thực tế khi có nhiều mẫu (#548)
+- **subagents** Tác tử con bên ngoài giới hạn số lần thử lại khi nén ngữ cảnh hoặc gọi công cụ sai định dạng, và cuộc trò chuyện chính vẫn được đánh thức khi máy chủ MCP thoát bất ngờ (PR #543, PR #556)
+
+### v2.21.0-beta.4
+
+**Tính năng mới**
+- **composer** Khi bật dự đoán ý định, mỗi cuộc trò chuyện ở tiền cảnh hoặc nền sẽ dự đoán và lưu sẵn gợi ý sau mỗi câu trả lời, hiển thị ngay khi bạn quay lại mà không cần nhấp (#536)
+
+**Sửa lỗi**
+- **subagents** Sửa lỗi cuộc trò chuyện chính không nhận được thông báo khi lần gửi đầu tiên thất bại sau khi tác tử phụ bên ngoài hoàn tất; lỗi thật được giữ lại (#540)
+- **sidebar** Tên dự án không còn bị lặp trong tiêu đề có ngày tạo khi Antigravity 2.39 nhóm theo dự án (#537)
+- **edit** Sửa lỗi Enter và Esc đôi khi không hoạt động khi sửa tin nhắn tại chỗ, khiến ô nhập bị kẹt trong tin nhắn cũ (PR #538)
+
+### v2.21.0-beta.3
+
+**Tính năng mới**
+- **usage** Các yêu cầu từ phiên Antigravity Cloud bạn mở được ghi vào thống kê sử dụng với nguồn Cloud, có thể lọc riêng và được tính vào ước tính hạn mức của tài khoản hiện tại (#517)
+- **pricing** Chỉnh giá hoặc hệ số của từng mô hình trên trang Giá; thay đổi được giữ lại sau khi lấy lại giá và khởi động lại, có thể khôi phục mặc định theo từng dòng. Carbon mặc định dùng gấp 3 lần giá API chính thức để ước tính hạn mức (#520, PR #529)
+- **ui** Thêm thiết lập phông chữ riêng cho mã; để trống sẽ dùng phông chữ giao diện (PR #519)
+- **files** Thêm phím tắt tùy chọn phím bổ trợ + nhấp để hiện tệp trong thư mục từ liên kết tệp trong cuộc trò chuyện và cây tệp, mặc định tắt (PR #526)
+- **composer** Nhấp vào gợi ý `[Tab]` của dự đoán trong ô nhập để chèn đề xuất (PR #535)
+- **composer** Bản nháp trong ô nhập được lưu liên tục, văn bản chưa gửi không bị mất sau khi khởi động lại, cập nhật hoặc ứng dụng bị lỗi (#516)
+- **providers** Yêu cầu tới OpenCode Go dùng làm nhà cung cấp tùy chỉnh tự động giữ trong cùng một phiên, không cần thiết lập thêm (#527)
+- **plugins** Thêm plugin đi kèm NOOA Context vào danh mục chọn lọc (PR #532)
+
+**Sửa lỗi**
+- **settings** Cài đặt đã lưu không còn bị đặt lại về mặc định khi không đọc được tệp cài đặt lúc khởi động (#534)
+- **stats** Sửa lỗi tốc độ trung bình có thể hiển thị cao hơn tốc độ đỉnh (#534)
+- **translate** Dịch AI tùy chỉnh không còn trả lời bản tóm tắt bước và lệnh như chỉ dẫn, không còn ghi nhận bản dịch suy nghĩ rỗng là thành công, và dịch cả các khối suy nghĩ tải muộn (#523, #524, #525)
+- **ui** Sửa chú thích bị lệch của các chấm mục lục khi mục lục cuộc trò chuyện luôn hiển thị (#530, PR #533)
+- **wsl** Sửa lời nhắc khởi động lại lặp lại trên WSL2 khi appendWindowsPath đặt là false (#518)
+
+### v2.21.0-beta.2
+
+**Tính năng mới**
+- **sidebar** Thêm sắp xếp dự án thanh bên theo tên tự nhiên (số đứng đầu xếp theo giá trị, dự án plugin luôn ở cuối), đổi chiều tăng/giảm một chạm từ menu thanh bên và cài đặt, tự đưa dự án mới hoặc đổi tên vào đúng vị trí (#490)
+- **subagents** Thêm tùy chọn tách Git worktree độc lập kèm công cụ xem diff, hợp nhất và dọn dẹp để tác nhân phụ sửa mã song song không ghi đè thư mục chính (#465, PR #498)
+- **subagents** Hỗ trợ đính kèm ảnh cục bộ và đọc thư mục kỹ năng chỉ đọc trên máy cho tác nhân Direct-API, đồng thời thêm công cụ dừng tác nhân đang chạy khi cần (PR #501, PR #509, PR #510)
+- **ui** Thêm khung xem trước trực tiếp cho viền sáng khung nhập trong cài đặt, phản hồi ngay khi đổi bảng màu, tốc độ và độ dày (PR #489)
+- **quota** Tự nhận diện email tài khoản nguồn ngoài Orca, thêm công tắc phân bổ hạn mức theo từng nguồn và hiệu chỉnh chu kỳ đặt lại 100% (PR #503)
+
+**Sửa lỗi**
+- **perf** Khắc phục vòng lặp chiếm CPU nền khi bật tự động dịch tiêu đề cuộc trò chuyện mới (#491, PR #506) và tăng tốc kết nối khi khởi động lạnh trên Antigravity 2.39 (PR #505)
+- **subagents** Xử lý tác nhân phụ bị kẹt ở trạng thái đang chạy sau khi tiến trình chủ thoát đột ngột để có thể dừng hoặc xóa (#496, #515, PR #504); bỏ giới hạn bước mặc định của Direct-API kèm ngắt mạch khi lỗi lặp liên tiếp (#499); giữ lại giới hạn ngữ cảnh và đầu ra khi tải danh sách mô hình và nâng giới hạn đầu ra mặc định của Anthropic lên 16.384 (#512, #514)
+- **progress** Sửa lỗi tính giờ công cụ chạy song song, theo dõi công cụ đang hoạt động và huy hiệu trùng lặp trong tổng quan (PR #513)
+- **proxy** Tăng thời gian chờ bắt tay TLS của proxy và tự thử lại khi mất kết nối tạm thời (PR #500)
+- **i18n** Dịch phần suy luận và tóm tắt bước trong câu hỏi phụ (`/btw`) (#508, PR #511), đồng thời hoàn thiện các nhãn tiếng Trung phồn thể còn sót trên màn hình chính (#497)
+- **ui** Không còn để lại vòng chỉ báo, ghim tổng quan hoặc đổi tiêu đề khi tắt hết các công tắc giao diện (PR #502) và sửa lỗi sao chép tệp trên macOS với đường dẫn có dấu cách hoặc ký tự ngoài ASCII (#507)
+
+### v2.21.0-beta.1
+
+**Tính năng mới**
+- **prompts** Thêm “Chèn prompt” vào menu `+` có sẵn của khung nhập. Bảng nổi gọn với hai cột cho phép tìm kiếm, phân nhóm, xem trước, thêm, sửa, xóa, nhập và xuất JSON. Có thể nhấp chuột phải vào văn bản đã chọn để lưu làm prompt (dựa trên PR #460)
+- **sidebar** Thêm tùy chọn hiển thị mỗi mục trong nhóm theo dõi ở thanh bên trên một dòng. Màu tiêu đề, khoảng cách và thao tác mở rộng hoặc thu gọn được điều chỉnh theo thanh bên gốc của Antigravity 2.39 (#480)
+- **proxy** Thêm tùy chọn trong phần proxy độc lập để tác nhân phụ bên ngoài có thể kết nối mà không đi qua proxy của tiện ích (#481)
+
+**Sửa lỗi**
+- **quota** Vẫn hiển thị chi phí ước tính của hạn mức tuần khi một số yêu cầu chưa có giá và tiếp tục cập nhật nếu dữ liệu sử dụng được ghi nhận chậm. Bổ sung giá tiêu chuẩn công khai của Gemini 3.5 / 3.7 Flash và bỏ tùy chọn giá ưu đãi ra mắt đã hết hạn
+- **i18n** Dịch menu ngữ cảnh gốc của hệ điều hành trong Antigravity 2.39 sang cả 13 ngôn ngữ (PR #486). Sửa lỗi bấm không phản hồi và nhãn lẫn nhiều ngôn ngữ trong menu con của nhóm theo dõi ở thanh bên (PR #484)
+- **subagents** Thay đổi quyền khi hỏi tiếp áp dụng cho phiên đang hoạt động của tác nhân phụ bên ngoài. Khôi phục tính năng tự động đánh thức có sẵn (#479). Nhận diện cửa sổ ngữ cảnh một triệu token của DeepSeek V4 và tránh treo phiên khi nén ngữ cảnh trước không thành công (PR #483)
+- **ui** Hiển thị trạng thái tải của tính năng dự đoán ý định ngay trong khung nhập, không làm tăng số dòng (#480)
+- **update** Cải thiện việc khôi phục khi cập nhật trong ứng dụng bị gián đoạn và kiểm tra trạng thái đang chạy (#477). Cải thiện việc khôi phục khi Antigravity 2.39 gặp lỗi lúc khởi động và bảo vệ dữ liệu hạn mức đã lưu (#478). Hiển thị nguyên nhân trong thông báo khi chuyển tài khoản thất bại (PR #482)
+- **sidecar** Tạm dừng kiểm tra nền khi cửa sổ bị ẩn và kéo dài khoảng cách giữa các lần thử lại khi không thể kết nối đến cổng (PR #485)
+
+### v2.20.0
+
+**Tính năng**
+- **stable** Hợp nhất toàn bộ `v2.20.0-beta.1` đến `beta.23` vào bản Stable: tương thích và đồng bộ hạn mức Antigravity 2.39.0, tác nhân phụ Claude Code CLI cục bộ kèm đánh thức tự động gốc (#437), tự động phát hiện ACP bên ngoài và gộp hạn mức theo tài khoản, thanh nhánh Git, xem trước Office ngoại tuyến và HTML cục bộ, trình quản lý CSS đa chủ đề, đồng bộ WebDAV, tối ưu prompt, vạch nhịp hạn mức tuần 7 ngày, đối chiếu biến thể định tuyến, ẩn thông tin tài khoản (PR #433) và danh mục tiện ích đồng hành kèm Agent Commander ACP Bridge (PR #466)
+- **i18n** Thêm công tắc riêng để bản địa hóa giao diện gốc Antigravity, có thể giữ nguyên tiếng Anh mà chỉ dịch Powertools (#470, PR #471)
+- **ui** Thêm tùy chỉnh độ dày viền sáng khung nhập khi đang xử lý (PR #445)
+- **subagents** Kết quả tác nhân phụ bên ngoài nay kèm thông tin mức dùng ngữ cảnh trực tiếp (PR #426)
+
+**Sửa lỗi**
+- **perf** Giảm tải dịch giao diện khi phản hồi đang truyền và tạm dừng theo dõi nền khi giao diện gốc để tiếng Anh (#452)
+- **update** Sửa lỗi cập nhật Windows với đường dẫn người dùng không phải ASCII (#454, PR #456) và tự thử lại khi tệp sao lưu tạm thời bị khóa (#461)
+- **subagents** Tự động phục hồi khi mô hình suy luận chạm giới hạn độ dài trong lúc nén ngữ cảnh (#472, PR #473)
+- **sidebar** Giữ đúng thứ tự nhóm đang chạy và sửa lỗi mất mục khi bật giữ mục đã đọc (PR #450)
+- **ui** Căn chỉnh thẻ `[Tab]` và nút làm mới (PR #451), đồng bộ cỡ chữ dòng mô hình thực tế và cải thiện khớp Markdown cho dự đoán ý định (#458)
+- **sidecar** Thêm dấu thời gian vào nhật ký trạng thái (#453), bỏ qua sửa trình khởi chạy khi đã tắt và bổ sung cảnh báo FAQ cho tự động chuyển tài khoản (#444)
+- **ssh** Kéo dài thời gian chờ sau lỗi xác thực SSH lên 5 phút kèm hướng dẫn cấu hình khóa rõ hơn (#463)
+
+</details>
+
+<details>
+<summary>Lịch sử Beta v2.20.0 (v2.20.0-beta.1 - v2.20.0-beta.23)</summary>
+
+- **v2.20.0-beta.22 - beta.23**: Tương thích và hạn mức Antigravity 2.39.0, dịch màn hình khởi đầu 13 ngôn ngữ (#443), tùy chọn ẩn nút giọng nói (#447) và sửa dịch tiêu đề đoạn chat ghim mới (#420, #449).
+- **v2.20.0-beta.20 - beta.21**: Đánh thức gốc cho tác nhân phụ (#437), khóa mô hình (#422), hợp nhất phát hiện ACP bên ngoài, chế độ ẩn riêng tư (PR #433), dự phòng kiểm tra cập nhật (#430) và tối ưu hiệu năng/macOS (#427, #432, #442).
+- **v2.20.0-beta.16 - beta.19**: Giới hạn ngữ cảnh theo phiên (#417), giao thức bộ điều hợp (#406), thống kê Orca ACP (PR #413), đối chiếu biến thể định tuyến (#392, PR #402), nút làm mới gợi ý (PR #404) và cải thiện cập nhật Windows, proxy, thanh bên, SSH (#398, #399, #416, PR #418).
 - **v2.20.0-beta.15**: Chuyển trình cập nhật Windows sang tập lệnh batch tĩnh giảm cảnh báo nhầm từ phần mềm diệt virus (#382, #396); sửa gỡ cài đặt khi thư mục bị khóa và **Mở bằng** (#394); giảm CPU nhàn rỗi khi dịch tiêu đề (#388), truyền dữ liệu theo khối (#387), khôi phục chú giải dàn ý (#390), thêm đếm ngược chuyển nhanh, ẩn hạn mức Claude / GPT (#393) và theo dõi biến thể định tuyến ở 13 ngôn ngữ (PR #391).
 - **v2.20.0-beta.14**: Tắt mặc định báo cáo giai đoạn, tìm kiếm song song và giới hạn ngữ cảnh cho lần cài mới; thêm Claude Code CLI cục bộ (PR #372), thanh nhánh Git (PR #380), thống kê T3 Code ACP (PR #335), ảnh chụp hạn mức ngoại tuyến (#375), danh mục tiện ích đồng hành và xuất Markdown (#336, PR #343, #367, #373).
 - **v2.20.0-beta.13**: Thêm đồng bộ WebDAV giai đoạn 1 cho cài đặt không chứa bí mật, chủ đề, từ điển và ghi chú tài khoản (PR #331), bộ chọn mô hình và mức độ suy luận nhiều cột thống nhất, tùy chọn theo dõi mô hình kiểm tra an toàn (#332), lời nhắc dịch tiêu đề tùy chỉnh (PR #329) và lời chào trang chủ 13 ngôn ngữ (PR #333); thích ứng với bố cục thanh bên Antigravity v2.38.0 và thêm nút khôi phục Sidecar (#338, #341, #351, #360).

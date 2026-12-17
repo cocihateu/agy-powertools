@@ -1,14 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { renameSync, appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
-import { CDP_REPLY_CHUNK_CHARS, pricedSession, sendHostReply, startNativeIntegration } from '../lib/native-host.mjs';
+import { createNativeDeclarationCache } from '../lib/native-cache.mjs';
+import { CDP_REPLY_CHUNK_CHARS, NATIVE_BUNDLE_CHUNK_CHARS, STATE_RECENT_SPEED_LIMIT, compactStateForRenderer, connectCdp, detectLeakedEnvProxyConfig, fetchBundleFromPage, nativeSource, pricedSession, sanitizePollError, sendHostReply, startNativeIntegration } from '../lib/native-host.mjs';
 
-import { DEFAULT_SETTINGS } from '../lib/settings.mjs';
+import { createSettingsStore, DEFAULT_SETTINGS, exportSettingsPayload } from '../lib/settings.mjs';
 
 const origin = 'https://127.0.0.1:54999';
 const fileMethods = ['open', 'openWithList', 'openWith', 'reveal', 'copy', 'path', 'attach'];
@@ -26,6 +29,8 @@ async function startHost(t, { evaluateProbe, evaluate, platform = process.platfo
   const calls = [];
   const replies = new Map();
   const replyChunks = new Map();
+  const remoteObjects = new Map();
+  let remoteObjectSeq = 0;
   let receive;
   let closed = false;
   let requestId = 0;
@@ -48,8 +53,8 @@ async function startHost(t, { evaluateProbe, evaluate, platform = process.platfo
     parseSessionData: () => ({}),
     ...options,
     onStatus() {},
-    discover: async () => [],
-    connect: async () => ({
+    discover: options.discover ?? (async () => []),
+    connect: options.connect ?? (async () => ({
       socket: { addEventListener() {}, close() { closed = true; } },
       onEvent(fn) { receive = fn; },
       async send(method, params = {}) {
@@ -83,10 +88,27 @@ async function startHost(t, { evaluateProbe, evaluate, platform = process.platfo
           });
           return { result: { value: chunkResult } };
         }
-        if (method === 'Runtime.evaluate' && evaluate) return { result: { value: evaluate(params) } };
+        if (method === 'Runtime.evaluate' && evaluate) {
+          const value = params.awaitPromise ? await evaluate(params) : evaluate(params);
+          if (params.returnByValue === false) {
+            const objectId = `remote-object-${++remoteObjectSeq}`;
+            remoteObjects.set(objectId, value);
+            return { result: { objectId } };
+          }
+          return { result: { value } };
+        }
+        if (method === 'Runtime.callFunctionOn' && remoteObjects.has(params.objectId)) {
+          const fn = runInNewContext(`(${params.functionDeclaration})`);
+          const args = (params.arguments || []).map(arg => arg.value);
+          return { result: { value: fn.apply(remoteObjects.get(params.objectId), args) } };
+        }
+        if (method === 'Runtime.releaseObject') {
+          remoteObjects.delete(params.objectId);
+          return {};
+        }
         return { result: { value: false } };
       }
-    })
+    }))
   });
   t.after(async () => {
     await host();
@@ -102,6 +124,97 @@ async function startHost(t, { evaluateProbe, evaluate, platform = process.platfo
     }
   };
 }
+
+function createPageBundleClient({ source = '', status = 200, headers = {}, chunkResult, response } = {}) {
+  const calls = [];
+  const state = { request: null, value: null, released: null };
+  return {
+    calls,
+    state,
+    async send(method, params = {}) {
+      calls.push({ method, params });
+      if (method === 'Runtime.evaluate' && typeof params.expression === 'string' && params.expression.startsWith('fetch(')) {
+        const value = await runInNewContext(params.expression, {
+          TextDecoder,
+          fetch: async (url, init) => {
+            state.request = new Request(url, init);
+            return response ?? new Response(status === 200 ? source : null, { status, headers });
+          }
+        });
+        if (params.returnByValue) return { result: { value } };
+        state.value = value;
+        return { result: { objectId: 'bundle-object-1' } };
+      }
+      if (method === 'Runtime.callFunctionOn') {
+        const fn = runInNewContext(`(${params.functionDeclaration})`);
+        const args = (params.arguments || []).map(arg => arg.value);
+        let value = fn.apply(state.value, args);
+        if (typeof chunkResult === 'function' && Array.isArray(params.arguments)) value = chunkResult(value, params);
+        return { result: { value } };
+      }
+      if (method === 'Runtime.releaseObject') {
+        state.released = params.objectId;
+        return {};
+      }
+      return {};
+    }
+  };
+}
+
+test('General and Motion settings written through RPC survive a native host restart', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-settings-restart-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const dataDir = join(home, '.gemini', 'antigravity', 'plugin_data', 'agy-powertools');
+  const pluginDir = join(home, '.gemini', 'config', 'plugins', 'agy-powertools');
+  const settingsFile = join(dataDir, 'settings.json');
+  const saved = { compact: false, userBubbleTint: true, animationFps: 24, composerWorkingBeam: true };
+  mkdirSync(pluginDir, { recursive: true });
+  writeFileSync(join(pluginDir, '.agy-install.json'), JSON.stringify({ files: [], optionalFiles: [] }));
+  const opts = {
+    evaluateProbe: () => ({ result: { value: { isHub: true } } }),
+    options: { home, dataDir, pluginDir, settings: undefined }
+  };
+  await t.test('save settings', async t => {
+    const { rpc } = await startHost(t, opts);
+    const reply = await rpc('settings.set', undefined, { settings: saved });
+    const disk = JSON.parse(readFileSync(settingsFile, 'utf8'));
+    for (const [key, value] of Object.entries(saved)) {
+      assert.equal(reply[key], value, `${key} returned by settings.set`);
+      assert.equal(disk[key], value, `${key} written before shutdown`);
+    }
+  });
+  await t.test('read from a new host', async t => {
+    const { rpc } = await startHost(t, opts);
+    const reply = await rpc('settings.get');
+    for (const [key, value] of Object.entries(saved)) {
+      assert.equal(reply[key], value, `${key} read after restart`);
+    }
+  });
+});
+
+test('Cloud usage RPC updates the dashboard and ignores a replayed request', async t => {
+  const appDataDir = mkdtempSync(join(tmpdir(), 'agy-host-cloud-'));
+  t.after(() => rmSync(appDataDir, { recursive: true, force: true }));
+  const { rpc } = await startHost(t, {
+    evaluateProbe: () => ({ result: { value: { isHub: true } } }),
+    env: { ANTIGRAVITY_APP_DATA_DIR: appDataDir }
+  });
+  const empty = await rpc('dashboard');
+  assert.deepEqual(empty.requests, []);
+  const batch = {
+    conversationId: 'cloud-conversation', accountEmail: 'alice@example.com', projectName: 'Test project',
+    rows: [{ timestampMs: Date.now() - 2000, modelEnum: 1535, stepIndex: 1, providerRequestId: 'request-1', inputTokens: 18, outputTokens: 5 }]
+  };
+  assert.equal((await rpc('usage.recordCloud', undefined, { batch })).added, 1);
+  const captured = await rpc('dashboard', undefined, { knownDataVersion: empty.dataVersion });
+  assert.equal(captured.requests.length, 1);
+  assert.equal(captured.requests[0].source, 'cloud');
+  assert.equal(captured.requests[0].accountEmail, batch.accountEmail);
+  assert.equal(captured.days[0].tokens, 23);
+  assert.equal((await rpc('usage.recordCloud', undefined, { batch })).added, 0);
+  const unchanged = await rpc('dashboard');
+  assert.equal(unchanged.dataVersion, captured.dataVersion);
+});
 
 test('Thinking RPC forwards the cache opt-out and native shutdown flushes the translator', async t => {
   const options = [];
@@ -155,22 +268,25 @@ test('local state revises cached pricing at UTC midnight and sends settings chan
     }
   });
   const state = knownRev => rpc('state', undefined, { conversationId, knownRev });
+  writeFileSync(join(dataDir, 'pricing.json'), JSON.stringify({
+    rates: [{ model: 'gemini-4-argon', input: 2, cache: 0.1, output: 10, until: '2026-12-01', next: { input: 4, cache: 0.2, output: 20 } }]
+  }));
   const first = await state();
-  assert.equal(first.costUsd, 4);
+  assert.equal(first.costUsd, 8);
   assert.equal(parses, 1);
   assert.equal((await state(first.stateRev)).unchanged, true);
 
   settings = { ...settings, language: 'zh-CN' };
   const updated = await state(first.stateRev);
   assert.equal(updated.settings.language, 'zh-CN');
-  assert.equal(updated.costUsd, 4);
+  assert.equal(updated.costUsd, 8);
   assert.notEqual(updated.stateRev, first.stateRev);
   assert.equal(parses, 1);
   assert.equal((await state(updated.stateRev)).unchanged, true);
 
   t.mock.timers.tick(1000);
   const nextDay = await state(updated.stateRev);
-  assert.equal(nextDay.costUsd, 6);
+  assert.equal(nextDay.costUsd, 8);
   assert.notEqual(nextDay.stateRev, updated.stateRev);
   assert.equal(parses, 2);
 
@@ -224,6 +340,306 @@ test('CDP retries the hub probe before installing its binding and preserves loca
   initialized = true;
   assert.equal((await state.rpc('file.path')).path, state.localFile);
   assert.equal((await state.rpc('file.attach')).mode, 'media');
+});
+
+test('page fallback pins /main.js to the probed Hub and preserves cache validators', async t => {
+  let fallbackFetch, request;
+  await startHost(t, {
+    evaluateProbe: () => ({ result: { value: { isHub: true } } }),
+    options: {
+      discover: async (_, opts) => {
+        fallbackFetch = opts.fallbackFetch;
+        return [];
+      }
+    },
+    evaluate({ expression }) {
+      if (!expression.startsWith('fetch(')) return false;
+      return runInNewContext(expression, {
+        fetch: async (url, init) => {
+          request = new Request(url, init);
+          return new Response(null, { status: 304 });
+        }
+      });
+    }
+  });
+  const result = await fallbackFetch(origin, { 'If-None-Match': '"v1"' });
+  assert.equal(result.status, 304);
+  assert.equal(request.url, origin + '/main.js');
+  assert.equal(request.mode, 'same-origin');
+  assert.equal(request.redirect, 'error');
+  assert.equal(request.headers.get('If-None-Match'), '"v1"');
+});
+
+test('fetchBundleFromPage chunked mode reassembles bundles, preserves fetch options, handles surrogate boundaries, and releases the object', async () => {
+  const source = 'ab😀cd😀ef';
+  const page = createPageBundleClient({ source, headers: { etag: '"v1"' } });
+  const result = await fetchBundleFromPage(page, origin, { 'If-None-Match': '"v1"', 'X-Custom': 'ssh-test' }, { chunked: true, chunkChars: 3 });
+  assert.equal(result.status, 200);
+  assert.equal(result.headers.etag, '"v1"');
+  assert.equal(result.source, source);
+
+  assert.equal(page.state.request.url, origin + '/main.js');
+  assert.equal(page.state.request.mode, 'same-origin');
+  assert.equal(page.state.request.redirect, 'error');
+  assert.equal(page.state.request.headers.get('If-None-Match'), '"v1"');
+  assert.equal(page.state.request.headers.get('X-Custom'), 'ssh-test');
+
+  const evalCalls = page.calls.filter(call => call.method === 'Runtime.evaluate');
+  assert.equal(evalCalls.length, 1);
+  assert.equal(evalCalls[0].params.awaitPromise, true);
+  assert.equal(evalCalls[0].params.returnByValue, false);
+
+  const functionCalls = page.calls.filter(call => call.method === 'Runtime.callFunctionOn');
+  assert.equal(functionCalls.length, 4);
+  assert.ok(functionCalls.every(call => call.params.objectId === 'bundle-object-1'));
+  assert.equal(functionCalls[0].params.functionDeclaration, 'function(){return{status:this.status,headers:this.headers,length:typeof this.source==="string"?this.source.length:-1};}');
+  assert.deepEqual(functionCalls.slice(1).map(call => call.params.arguments.map(arg => arg.value)), [[0, 3], [4, 7], [8, 10]]);
+
+  const releases = page.calls.filter(call => call.method === 'Runtime.releaseObject');
+  assert.equal(releases.length, 1);
+  assert.equal(releases[0].params.objectId, 'bundle-object-1');
+  assert.equal(page.state.released, 'bundle-object-1');
+});
+
+test('fetchBundleFromPage non-chunked mode reports the first exception line and missing values', async () => {
+  const exceptionClient = {
+    async send() {
+      return { exceptionDetails: { exception: { description: 'TypeError: boom\n    at page' } } };
+    }
+  };
+  await assert.rejects(
+    () => fetchBundleFromPage(exceptionClient, origin),
+    error => error.message === '页面上下文读取原生界面组件失败 (TypeError: boom)'
+  );
+  const missingClient = { async send() { return { result: {} }; } };
+  await assert.rejects(
+    () => fetchBundleFromPage(missingClient, origin),
+    error => error.message === '页面上下文读取原生界面组件失败'
+  );
+});
+
+test('connectCdp preserves socket error and abnormal close details for pending commands', async t => {
+  const sockets = [];
+  class FakeWebSocket {
+    static OPEN = 1;
+    constructor(url) {
+      this.url = url;
+      this.readyState = 0;
+      this.listeners = new Map();
+      sockets.push(this);
+    }
+    addEventListener(type, fn) {
+      const list = this.listeners.get(type) || [];
+      list.push(fn);
+      this.listeners.set(type, list);
+    }
+    dispatch(type, event = {}) {
+      for (const fn of this.listeners.get(type) || []) fn(event);
+    }
+    send() {}
+    close() {}
+  }
+  const originalWebSocket = globalThis.WebSocket;
+  globalThis.WebSocket = FakeWebSocket;
+  t.after(() => { globalThis.WebSocket = originalWebSocket; });
+
+  const opening = connectCdp('ws://127.0.0.1:1/devtools/page/unavailable');
+  const unavailableSocket = sockets[0];
+  unavailableSocket.dispatch('error', { error: new RangeError('connect refused') });
+  await assert.rejects(opening, error => error.message === '调试接口不可用');
+
+  const connecting = connectCdp('ws://127.0.0.1:1/devtools/page/hub');
+  const socket = sockets[1];
+  socket.readyState = FakeWebSocket.OPEN;
+  socket.dispatch('open');
+  const client = await connecting;
+  await assert.rejects(client.send('Runtime.callFunctionOn', {}, 5), /Runtime.callFunctionOn 超时/);
+  const pending = client.send('Runtime.evaluate', { expression: '1' });
+  const socketError = new RangeError('Max decompressed message size exceeded');
+  socket.dispatch('error', { error: socketError });
+  socket.dispatch('close', { code: 1006, reason: 'abnormal closure' });
+  await assert.rejects(pending, error => {
+    assert.match(error.message, /调试接口已断开/);
+    assert.match(error.message, /RangeError/);
+    assert.match(error.message, /Max decompressed message size exceeded/);
+    assert.match(error.message, /1006/);
+    assert.match(error.message, /abnormal closure/);
+    assert.equal(error.cause, socketError);
+    assert.equal(error.closeCode, 1006);
+    return true;
+  });
+});
+
+test('fetchBundleFromPage chunked mode returns HTTP 304 without chunk calls and still releases the object', async () => {
+  const page = createPageBundleClient({ status: 304, headers: { etag: '"cached"' } });
+  const result = await fetchBundleFromPage(page, origin, { 'If-None-Match': '"cached"' }, { chunked: true });
+  assert.equal(result.status, 304);
+  assert.equal(result.source, '');
+  assert.equal(result.headers.etag, '"cached"');
+  const functionCalls = page.calls.filter(call => call.method === 'Runtime.callFunctionOn');
+  assert.equal(functionCalls.length, 1);
+  assert.equal(page.calls.filter(call => call.method === 'Runtime.releaseObject').length, 1);
+  assert.equal(page.state.released, 'bundle-object-1');
+});
+
+test('page rejects excessive Content-Length before reading and cancels oversized decompressed streams', async () => {
+  for (const [length, expectedReads] of [['6', 0], ['2', 2], ['invalid', 2], [null, 2]]) {
+    let reads = 0, cancelled = false;
+    const body = new ReadableStream({
+      pull(controller) {
+        if (reads >= 3) return controller.close();
+        reads++;
+        controller.enqueue(new TextEncoder().encode('中'));
+      },
+      cancel() { cancelled = true; }
+    }, { highWaterMark: 0 });
+    const response = new Response(body, { headers: length ? { 'Content-Length': length } : {} });
+    const page = createPageBundleClient({ response });
+    await assert.rejects(fetchBundleFromPage(page, origin, {}, { chunked: true, maxLength: 5 }), /原生界面组件过大/);
+    assert.equal(reads, expectedReads);
+    assert.equal(cancelled, true);
+    assert.equal(body.locked, false);
+    assert.equal(page.calls.length, 1);
+  }
+});
+
+test('page reports HTTP errors with status and releases chunked responses', async () => {
+  for (const chunked of [false, true]) {
+    const page = createPageBundleClient({ status: 403 });
+    await assert.rejects(fetchBundleFromPage(page, origin, {}, { chunked }), { status: 403, message: /HTTP 403/ });
+    assert.equal(page.state.released, chunked ? 'bundle-object-1' : null);
+  }
+});
+
+test('chunk reads share one deadline and release the object before direct fallback', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-bundle-timeout-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const budgets = [];
+  const page = createPageBundleClient({ source: 'abcdef' });
+  const client = {
+    async send(method, params, budget) {
+      if (params.arguments) {
+        budgets.push(budget);
+        now += 6;
+      }
+      return page.send(method, params);
+    }
+  };
+  const discover = createNativeDeclarationCache({ directory, request: async () => {
+    assert.equal(page.state.released, 'bundle-object-1');
+    return { status: 200, source: 'const Direct=1;' };
+  } });
+  let pageError;
+  const names = await discover(origin, { preferFallback: true, fallbackFetch: async () => {
+    try {
+      return await fetchBundleFromPage(client, origin, {}, { chunked: true, chunkChars: 2, timeoutMs: 10 });
+    } catch (error) {
+      pageError = error;
+      throw error;
+    }
+  } });
+  assert.match(pageError.message, /超时/);
+  assert.deepEqual(budgets, [10, 4]);
+  assert.deepEqual(names, ['Direct']);
+});
+
+test('fetchBundleFromPage rejects oversized remote metadata and still releases the object', async () => {
+  const page = createPageBundleClient({ source: 'abc' });
+  const send = page.send;
+  page.send = async (method, params) => {
+    const reply = await send(method, params);
+    if (method === 'Runtime.evaluate') page.state.value.source = 'abcdef';
+    return reply;
+  };
+  await assert.rejects(() => fetchBundleFromPage(page, origin, {}, { chunked: true, maxLength: 5 }), /原生界面组件过大/);
+  assert.equal(page.calls.filter(call => call.method === 'Runtime.callFunctionOn').length, 1);
+  assert.equal(page.calls.filter(call => call.method === 'Runtime.releaseObject').length, 1);
+  assert.equal(page.state.released, 'bundle-object-1');
+});
+
+test('fetchBundleFromPage chunked mode rejects mismatched chunk lengths and still releases the object', async () => {
+  const shortChunk = createPageBundleClient({
+    source: 'abcdef',
+    chunkResult: (value, params) => params.arguments[0].value === 0 ? value.slice(0, 2) : value
+  });
+  await assert.rejects(() => fetchBundleFromPage(shortChunk, origin, {}, { chunked: true, chunkChars: 3 }), /页面上下文读取原生界面组件失败/);
+  assert.equal(shortChunk.calls.filter(call => call.method === 'Runtime.releaseObject').length, 1);
+  assert.equal(shortChunk.state.released, 'bundle-object-1');
+
+  const badSurrogateExtension = createPageBundleClient({
+    source: 'abcdef',
+    chunkResult: (value, params) => params.arguments[0].value === 0 ? value + 'X' : value
+  });
+  await assert.rejects(() => fetchBundleFromPage(badSurrogateExtension, origin, {}, { chunked: true, chunkChars: 3 }), /页面上下文读取原生界面组件失败/);
+  assert.equal(badSurrogateExtension.calls.filter(call => call.method === 'Runtime.releaseObject').length, 1);
+  assert.equal(badSurrogateExtension.state.released, 'bundle-object-1');
+});
+
+test('SSH windows fetch /main.js through chunked CDP fallback across the default chunk boundary and release the object', async t => {
+  const sshSource = 'a'.repeat(NATIVE_BUNDLE_CHUNK_CHARS - 1) + '😀' + 'z'.repeat(32);
+  for (const [name, probeValue] of [
+    ['sshKind', { ua: 'Antigravity/2.40.0', isHub: true, sshKind: 'ssh', sshHost: '', title: 'Antigravity' }],
+    ['sshHost', { ua: 'Antigravity/2.40.0', isHub: true, sshKind: '', sshHost: 'prod-box', title: 'Antigravity' }]
+  ]) {
+    await t.test(name, async sub => {
+      let discoverOpts;
+      const page = createPageBundleClient({ source: sshSource, headers: { etag: '"ssh-v1"', 'last-modified': 'Mon, 01 Jan 2024 00:00:00 GMT' } });
+      await startHost(sub, {
+        options: {
+          connect: async () => ({
+            socket: { addEventListener() {}, close() {} },
+            onEvent() {},
+            async send(method, params = {}) {
+              if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } };
+              if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'script' };
+              if (method === 'Runtime.evaluate' && params.expression.includes('const isHub=')) {
+                return { result: { value: probeValue } };
+              }
+              if (method === 'Runtime.evaluate' || method === 'Runtime.callFunctionOn' || method === 'Runtime.releaseObject') {
+                return page.send(method, params);
+              }
+              return {};
+            }
+          }),
+          discover: async (_origin, opts) => {
+            discoverOpts = opts;
+            return [];
+          }
+        }
+      });
+      assert.equal(discoverOpts.preferFallback, true);
+      assert.equal(discoverOpts.cacheScope, 'ssh');
+      const result = await discoverOpts.fallbackFetch(origin, { 'If-None-Match': '"ssh-v1"', 'X-Channel': 'ssh' });
+      assert.equal(result.status, 200);
+      assert.equal(result.source, sshSource);
+      assert.equal(result.headers.etag, '"ssh-v1"');
+      assert.equal(result.headers['last-modified'], 'Mon, 01 Jan 2024 00:00:00 GMT');
+
+      assert.equal(page.state.request.url, origin + '/main.js');
+      assert.equal(page.state.request.mode, 'same-origin');
+      assert.equal(page.state.request.redirect, 'error');
+      assert.equal(page.state.request.headers.get('If-None-Match'), '"ssh-v1"');
+      assert.equal(page.state.request.headers.get('X-Channel'), 'ssh');
+
+      const fetchEvalCalls = page.calls.filter(call => call.method === 'Runtime.evaluate' && call.params.expression.startsWith('fetch('));
+      assert.equal(fetchEvalCalls.length, 1);
+      assert.equal(fetchEvalCalls[0].params.returnByValue, false);
+      assert.equal(fetchEvalCalls[0].params.awaitPromise, true);
+
+      const functionCalls = page.calls.filter(call => call.method === 'Runtime.callFunctionOn');
+      assert.equal(functionCalls.length, 3);
+      assert.deepEqual(functionCalls.slice(1).map(call => call.params.arguments.map(arg => arg.value)), [
+        [0, NATIVE_BUNDLE_CHUNK_CHARS],
+        [NATIVE_BUNDLE_CHUNK_CHARS + 1, sshSource.length]
+      ]);
+      const releases = page.calls.filter(call => call.method === 'Runtime.releaseObject');
+      assert.equal(releases.length, 1);
+      assert.equal(releases[0].params.objectId, 'bundle-object-1');
+      assert.equal(page.state.released, 'bundle-object-1');
+    });
+  }
 });
 
 test('CDP closes rejected or unavailable hub probes without binding or injection', async t => {
@@ -816,6 +1232,43 @@ test('previous account RPC permits only explicit recovery from a signed-out auth
   assert.deepEqual(restored, [account.id]);
 });
 
+test('Account transfer RPCs are local to native Windows and sanitize errors', async t => {
+  const input = '1//FAKE-host-rpc-test-only-1234';
+  const imports = [];
+  const exports = [];
+  const accountsStore = {
+    importAccounts(input, selectedEmails) {
+      imports.push([input, selectedEmails]);
+      throw new Error(input);
+    },
+    exportAccounts(accountIds) {
+      exports.push(accountIds);
+      if (accountIds) throw new Error(input);
+      return { filename: 'fixture.json', content: '{"version":1}' };
+    }
+  };
+  for (const { platform, wsl, remote, multiAccount = true } of [
+    { platform: 'win32' }, { platform: 'win32', remote: true }, { platform: 'win32', wsl: true },
+    { platform: 'darwin' }, { platform: 'win32', multiAccount: false }
+  ]) {
+    const { rpc } = await startHost(t, {
+      platform,
+      evaluateProbe: () => ({ result: { value: { isHub: true, ...(remote ? { sshKind: 'ssh', sshHost: 'fixture-host' } : {}) } } }),
+      settings: { multiAccount },
+      options: { accountsStore, wsl: wsl === true }
+    });
+    const local = !wsl && !remote && platform === 'win32' && multiAccount;
+    assert.deepEqual(await rpc('accounts.importAccounts', undefined, { input }), { importError: local ? 'save-failed' : 'unavailable' });
+    assert.deepEqual(await rpc('accounts.importAccounts', undefined, { input, selectedEmails: ['beta@example.test'] }),
+      { importError: local ? 'save-failed' : 'unavailable' });
+    assert.deepEqual(await rpc('accounts.exportAccounts', undefined, { accountIds: ['acct-a'] }), { exportError: local ? 'export-failed' : 'unavailable' });
+    assert.deepEqual(await rpc('accounts.exportAccounts'), local
+      ? { filename: 'fixture.json', content: '{"version":1}' } : { exportError: 'unavailable' });
+  }
+  assert.deepEqual(imports, [[input, undefined], [input, ['beta@example.test']]]);
+  assert.deepEqual(exports, [['acct-a'], undefined]);
+});
+
 test('sendHostReply keeps small replies inline, splits large replies on surrogate boundaries, and handles abort/errors', async () => {
   assert.equal(CDP_REPLY_CHUNK_CHARS, 4 * 1024 * 1024);
 
@@ -947,6 +1400,8 @@ test('dashboard RPC skips retransmitting row arrays when knownDataVersion matche
 
   const second = await rpc('dashboard', undefined, { force: false, knownDataVersion: first.dataVersion });
   assert.equal(second.unchanged, true);
+  assert.ok(first.quotaCycleRevision);
+  assert.equal(second.quotaCycleRevision, first.quotaCycleRevision);
   assert.equal(second.dataVersion, first.dataVersion);
   assert.equal(second.totalRequests, first.totalRequests);
   assert.equal(second.totalErrors, first.totalErrors);
@@ -973,4 +1428,883 @@ test('dashboard RPC skips retransmitting row arrays when knownDataVersion matche
   assert.notEqual(updated.dataVersion, forced.dataVersion);
   assert.equal(updated.unchanged, undefined);
   assert.equal(updated.requests.length, 2);
+});
+
+test('compactStateForRenderer strips turn tool payloads, bounds recent speed requests with true 1-based indices and cache hit fields, and summarizes retries', () => {
+  const requests = Array.from({ length: 25 }, (_, i) => ({
+    id: `req-${i + 1}`,
+    model: 'Gemini 4 Neon (High)',
+    timestampMs: 1_796_000_000_000 + i * 1000,
+    inputTokens: 1000 + i * 10,
+    cacheReadTokens: 4000 + i * 20,
+    cacheHitPercent: 80,
+    outputTokens: 100 + i,
+    thinkingTokens: 10,
+    ttftMs: 500,
+    tps: i === 24 ? 0 : 40 + i,
+    tpsMode: 'stream',
+    tpsDurationMs: 2500,
+    durationMs: 3000,
+    ...(i === 2 ? { kind: 'compaction', role: 'compaction' } : {}),
+    ...(i === 1 ? { retries: 2, retryErrors: ['stream idle timeout', '503 overloaded'] } : {}),
+    ...(i === 10 ? { retries: 1, retryErrors: ['stream reading error: unexpected EOF'] } : {})
+  }));
+  const payload = {
+    conversationId: 'conv-compact',
+    turns: [{
+      turnNumber: 1,
+      stepIndexStart: 0,
+      stepIndexEnd: 10,
+      toolCalls: [{ id: 't1', outputPreview: 'A'.repeat(1600) }, { id: 't2', outputPreview: 'B'.repeat(1600) }],
+      toolGroups: [{ groupKey: 'commands', groupLabel: '命令', items: [{ id: 't1', outputPreview: 'A'.repeat(1600) }] }]
+    }],
+    requests
+  };
+  const compact = compactStateForRenderer(payload);
+  assert.equal(compact.turns[0].toolCallCount, 2);
+  assert.equal(Object.hasOwn(compact.turns[0], 'toolCalls'), false);
+  assert.equal(Object.hasOwn(compact.turns[0], 'toolGroups'), false);
+
+  assert.equal(compact.requests.length, STATE_RECENT_SPEED_LIMIT);
+  assert.equal(compact.requests[0].requestIndex, 11);
+  assert.equal(compact.requests.at(-1).requestIndex, 24);
+  assert.equal(compact.requests.at(-1).cacheHitPercent, 80);
+  assert.equal(compact.requests.at(-1).inputTokens, 1230);
+  assert.equal(compact.requests.at(-1).cacheReadTokens, 4460);
+  assert.deepEqual(compact.requestSummary, {
+    totalCount: 25,
+    retryTotal: 3,
+    streamStallCount: 2,
+    latestRetrySamples: ['stream reading error: unexpected EOF', '503 overloaded', 'stream idle timeout'],
+    lastRequestId: 'req-25',
+    lastRequestTimestampMs: 1_796_000_024_000,
+    lastRequestCacheHitPercent: 80,
+    lastRequestInputTokens: 1240,
+    lastRequestCacheReadTokens: 4480
+  });
+  assert.deepEqual(compactStateForRenderer(compact), compact, 'compactStateForRenderer must be idempotent');
+
+  const withNullTimestamp = compactStateForRenderer({
+    conversationId: 'conv-null-ts',
+    requests: [
+      { id: 'r-null-1', model: 'Gemini 4 Neon', timestampMs: null, inputTokens: 0, cacheReadTokens: 0, cacheHitPercent: 0, outputTokens: null, tps: 50, tpsDurationMs: 1000 },
+      { id: 'r-null-2', model: 'Gemini 4 Neon', timestampMs: null, outputTokens: 0, tps: 0, error: 'stream idle timeout' }
+    ]
+  });
+  assert.equal(Object.hasOwn(withNullTimestamp, 'turns'), false, 'omitted turns must stay omitted');
+  assert.equal(withNullTimestamp.requests.length, 1);
+  assert.equal(Object.hasOwn(withNullTimestamp.requests[0], 'timestampMs'), false, 'null timestampMs must not be coerced to 0');
+  assert.equal(Object.hasOwn(withNullTimestamp.requests[0], 'outputTokens'), false, 'null outputTokens must not be coerced to 0');
+  assert.equal(withNullTimestamp.requests[0].cacheHitPercent, 0);
+  assert.equal(withNullTimestamp.requests[0].inputTokens, 0);
+  assert.equal(withNullTimestamp.requestSummary.lastRequestTimestampMs, null);
+  assert.equal(withNullTimestamp.requestSummary.streamStallCount, 1);
+});
+
+test('startNativeIntegration compacts state RPC replies and serves turn.toolDetails on demand for local and SSH windows', async t => {
+  const appDataDir = mkdtempSync(join(tmpdir(), 'agy-host-turn-tools-'));
+  const previous = process.env.ANTIGRAVITY_APP_DATA_DIR;
+  process.env.ANTIGRAVITY_APP_DATA_DIR = appDataDir;
+  t.after(() => {
+    if (previous === undefined) delete process.env.ANTIGRAVITY_APP_DATA_DIR;
+    else process.env.ANTIGRAVITY_APP_DATA_DIR = previous;
+    rmSync(appDataDir, { recursive: true, force: true });
+  });
+
+  const cid = 'conv-lazy-tools';
+  const logs = join(appDataDir, 'brain', cid, '.system_generated', 'logs');
+  mkdirSync(logs, { recursive: true });
+  writeFileSync(join(logs, 'transcript.jsonl'), [
+    JSON.stringify({ step_index: 0, type: 'USER_INPUT', created_at: '2026-12-06T10:00:00Z', content: 'Check files' }),
+    JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', created_at: '2026-12-06T10:00:01Z', content: '', tool_calls: [{ name: 'read_file', args: { Path: '/repo/README.md' } }] }),
+    JSON.stringify({ step_index: 2, type: 'GENERIC', content: 'Created At: 2026-12-06T10:00:01Z\nCompleted At: 2026-12-06T10:00:02Z\nreadme text' }),
+    JSON.stringify({ step_index: 3, type: 'PLANNER_RESPONSE', created_at: '2026-12-06T10:00:03Z', content: 'Done' })
+  ].join('\n') + '\n');
+
+  const { rpc } = await startHost(t, {
+    evaluateProbe: () => ({ result: { value: { isHub: true } } }),
+    options: {
+      parseSessionData: (id, opts) => ({
+        conversationId: id,
+        turns: [{
+          turnNumber: 1, stepIndexStart: 0, stepIndexEnd: 3, status: 'complete',
+          toolCallCount: 1,
+          toolCalls: opts?.includeToolDetails === false ? [] : [{ id: 't1' }],
+          toolGroups: opts?.includeToolDetails === false ? [] : [{ groupKey: 'reads', items: [{ id: 't1' }] }]
+        }],
+        requests: [],
+        errors: []
+      })
+    }
+  });
+
+  const stateRes = await rpc('state', undefined, { conversationId: cid });
+  assert.equal(stateRes.turns[0].toolCallCount, 1);
+  assert.equal(Object.hasOwn(stateRes.turns[0], 'toolCalls'), false);
+  assert.equal(Object.hasOwn(stateRes.turns[0], 'toolGroups'), false);
+  assert.equal(stateRes.requestSummary.totalCount, 0);
+
+  const details = await rpc('turn.toolDetails', undefined, { conversationId: cid, stepIndexStart: 0 });
+  assert.equal(details.ok, true);
+  assert.equal(details.toolCount, 1);
+  assert.equal(details.toolGroups.length, 1);
+  assert.equal(details.toolGroups[0].groupKey, 'reads');
+  assert.match(details.toolGroups[0].items[0].outputPreview, /readme text/);
+
+  const badId = await rpc('turn.toolDetails', undefined, { conversationId: '../bad', stepIndexStart: 0 });
+  assert.match(badId.error, /无效的会话 ID/);
+  const badStep = await rpc('turn.toolDetails', undefined, { conversationId: cid, stepIndexStart: -5 });
+  assert.match(badStep.error, /无效的轮次起始索引/);
+  const nullStep = await rpc('turn.toolDetails', undefined, { conversationId: cid, stepIndexStart: null });
+  assert.match(nullStep.error, /无效的轮次起始索引/);
+  const emptyStep = await rpc('turn.toolDetails', undefined, { conversationId: cid, stepIndexStart: '' });
+  assert.match(emptyStep.error, /无效的轮次起始索引/);
+  const boolStep = await rpc('turn.toolDetails', undefined, { conversationId: cid, stepIndexStart: false });
+  assert.match(boolStep.error, /无效的轮次起始索引/);
+  const floatStep = await rpc('turn.toolDetails', undefined, { conversationId: cid, stepIndexStart: 1.5 });
+  assert.match(floatStep.error, /无效的轮次起始索引/);
+
+  const remoteCalls = [];
+  const remoteStateCalls = [];
+  const { rpc: sshRpc } = await startHost(t, {
+    evaluateProbe: () => ({ result: { value: { isHub: true, sshKind: 'ssh', sshHost: 'dev-box' } } }),
+    options: {
+      remoteTelemetry: {
+        resolveConnection: host => ({ host, configFile: '' }),
+        async state(host, params) {
+          remoteStateCalls.push({ host, params });
+          return {
+            rev: 'rev-1',
+            conversationId: params.conversationId,
+            turns: [{ turnNumber: 1, stepIndexStart: 0, stepIndexEnd: 3, status: 'complete', toolCallCount: 1, toolCalls: [], toolGroups: [] }],
+            requests: [{ id: 'ssh-r1', model: 'Gemini 4 Neon', timestampMs: 1_796_000_000_000, inputTokens: 100, cacheReadTokens: 400, outputTokens: 50, tps: 80, tpsDurationMs: 625 }],
+            errors: []
+          };
+        },
+        async turnToolDetails(host, params) {
+          remoteCalls.push({ host, params });
+          return { ok: true, conversationId: params.conversationId, stepIndexStart: params.stepIndexStart, toolCount: 2, toolGroups: [{ groupKey: 'commands', groupLabel: '命令', items: [] }] };
+        },
+        async close() {}
+      }
+    }
+  });
+  const sshState = await sshRpc('state', undefined, { conversationId: cid });
+  assert.equal(remoteStateCalls.length, 1);
+  assert.equal(remoteStateCalls[0].params.includeToolDetails, false);
+  assert.equal(sshState.turns[0].toolCallCount, 1);
+  assert.equal(Object.hasOwn(sshState.turns[0], 'toolCalls'), false);
+  assert.equal(sshState.requestSummary.totalCount, 1);
+
+  const sshDetails = await sshRpc('turn.toolDetails', undefined, { conversationId: cid, stepIndexStart: 0 });
+  assert.equal(sshDetails.toolCount, 2);
+  assert.deepEqual(remoteCalls, [{ host: { host: 'dev-box', configFile: '' }, params: { conversationId: cid, stepIndexStart: 0 } }]);
+});
+
+test('Issue #427: file.revealUri verifies local file existence and safety checks and blocks SSH or disabled menu', async t => {
+  const { rpc, localFile } = await startHost(t, {
+    evaluateProbe: () => ({ result: { value: { isHub: true } } })
+  });
+
+  const valid = await rpc('file.revealUri', `${pathToFileURL(localFile).href}#L12`);
+  assert.deepEqual(valid, {
+    ok: true,
+    path: localFile,
+    uri: pathToFileURL(localFile).href
+  });
+
+  const missing = await rpc('file.revealUri', pathToFileURL(`${localFile}.missing`).href);
+  assert.match(missing.error, /文件或文件夹不存在/);
+
+  const badProto = await rpc('file.revealUri', 'https://example.com/file.txt');
+  assert.match(badProto.error, /仅支持本地文件链接/);
+
+  const publicIp = await rpc('file.revealUri', 'file://8.8.8.8/share/file.txt');
+  assert.match(publicIp.error, /仅支持本机或局域网文件路径/);
+
+  const { rpc: sshRpc } = await startHost(t, {
+    platform: 'linux',
+    evaluateProbe: () => ({ result: { value: { isHub: true, sshKind: 'ssh' } } })
+  });
+  assert.match((await sshRpc('file.revealUri')).error, /SSH/);
+
+  const { rpc: disabledRpc } = await startHost(t, {
+    settings: { fileContextMenu: false },
+    evaluateProbe: () => ({ result: { value: { isHub: true } } })
+  });
+  assert.match((await disabledRpc('file.revealUri')).error, /文件右键菜单已关闭/);
+});
+
+test('Issue #470: settings.set/reset/import broadcasts syncSettings to all Hub windows and updates Swarm new-document script', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-host-470-'));
+  const portFile = join(dataDir, 'DevToolsActivePort');
+  writeFileSync(portFile, '54999');
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ enabled: true, language: 'zh-CN', localizeHostUi: true }));
+  const hub1Target = { id: 'hub-1', type: 'page', url: `${origin}/powertools`, title: 'Antigravity', webSocketDebuggerUrl: 'ws://127.0.0.1:54999/devtools/page/hub-1' };
+  const hub2Target = { id: 'hub-2', type: 'page', url: `${origin}/`, title: 'Antigravity', webSocketDebuggerUrl: 'ws://127.0.0.1:54999/devtools/page/hub-2' };
+  const swarmTarget = { id: 'swarm-1', type: 'iframe', url: 'plugin://swarm--swarm_board-1/index.html', title: 'Swarm', webSocketDebuggerUrl: 'ws://127.0.0.1:54999/devtools/page/swarm-1' };
+  t.mock.method(globalThis, 'fetch', async () => ({ json: async () => [hub1Target, hub2Target, swarmTarget] }));
+
+  const receivers = new Map();
+  const replies = new Map();
+  const hub2Evals = [];
+  const swarmEvals = [];
+  const swarmAddedScripts = [];
+  const swarmRemovedScripts = [];
+  let scriptSeq = 0;
+  let reqSeq = 0;
+
+  const host = startNativeIntegration({
+    dataDir,
+    portFile,
+    wsl: false,
+    parseSessionData: () => ({}),
+    onStatus() {},
+    discover: async () => [],
+    titleRenamer: { sync() {}, stop() {}, async pollOnce() { return { ok: true, renamed: 0 }; } },
+    connect: async wsUrl => {
+      const targetId = wsUrl.split('/').pop();
+      let receive;
+      return {
+        socket: { addEventListener() {}, close() {} },
+        onEvent(fn) { receive = fn; receivers.set(targetId, fn); },
+        async send(method, params = {}) {
+          if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: `frame-${targetId}` } } };
+          if (method === 'Runtime.enable' && targetId.startsWith('hub')) {
+            await receive({
+              method: 'Runtime.executionContextCreated',
+              params: { context: { id: 1, origin, auxData: { isDefault: true, frameId: `frame-${targetId}` } } }
+            });
+          }
+          if (method === 'Page.addScriptToEvaluateOnNewDocument') {
+            const identifier = `${targetId}-script-${++scriptSeq}`;
+            if (targetId === 'swarm-1') swarmAddedScripts.push({ identifier, source: params.source });
+            return { identifier };
+          }
+          if (method === 'Page.removeScriptToEvaluateOnNewDocument') {
+            if (targetId === 'swarm-1') swarmRemovedScripts.push(params.identifier);
+            return {};
+          }
+          if (method === 'Runtime.evaluate' && params.expression.includes('const isHub=')) {
+            return { result: { value: { isHub: true, sshKind: '' } } };
+          }
+          if (method === 'Runtime.evaluate' && targetId === 'hub-1' && params.expression.startsWith('globalThis.__agyPowertoolsReceive?.(')) {
+            runInNewContext(params.expression, {
+              __agyPowertoolsReceive: (id, value) => replies.set(id, JSON.parse(JSON.stringify(value)))
+            });
+          }
+          if (method === 'Runtime.evaluate' && targetId === 'hub-2') hub2Evals.push(params.expression);
+          if (method === 'Runtime.evaluate' && targetId === 'swarm-1') swarmEvals.push(params.expression);
+          return { result: { value: false } };
+        }
+      };
+    }
+  });
+  t.after(async () => {
+    await host();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+  await host.ready;
+
+  const rpcHub1 = async (method, payload = {}) => {
+    const id = ++reqSeq;
+    await receivers.get('hub-1')({
+      method: 'Runtime.bindingCalled',
+      params: { name: '__agyPowertoolsHost', executionContextId: 1, payload: JSON.stringify({ ...payload, id, method }) }
+    });
+    return replies.get(id);
+  };
+
+  assert.equal(swarmAddedScripts.length, 1);
+  const initialSwarmScriptId = swarmAddedScripts[0].identifier;
+  assert.match(swarmAddedScripts[0].source, /globalThis\.__agyLocalization\?\.apply\("zh-CN",false\)/);
+
+  // 1. settings.set updates hub-2 (on "/") via syncSettings AND replaces Swarm's Page.addScriptToEvaluateOnNewDocument
+  hub2Evals.length = 0;
+  swarmEvals.length = 0;
+  await rpcHub1('settings.set', { settings: { language: 'zh-CN', localizeHostUi: false } });
+  await new Promise(r => setTimeout(r, 20));
+
+  assert.ok(
+    hub2Evals.some(expr => expr.includes('globalThis.__agyPowertools?.syncSettings?.({"enabled":true,"language":"zh-CN","localizeHostUi":false})')),
+    'Second Hub window on "/" must receive syncSettings broadcast'
+  );
+  assert.ok(
+    swarmEvals.some(expr => expr.includes('globalThis.__agyLocalization?.apply("en",false)')),
+    'Live Swarm target must apply English immediately'
+  );
+  assert.equal(swarmAddedScripts.length, 2, 'Swarm must register updated new-document script for reloads');
+  assert.match(swarmAddedScripts[1].source, /"localizeHostUi":false/);
+  assert.match(swarmAddedScripts[1].source, /globalThis\.__agyLocalization\?\.apply\("en",false\)/);
+  assert.ok(swarmRemovedScripts.includes(initialSwarmScriptId), 'Stale Swarm new-document script must be removed');
+
+  // 2. settings.reset restores localizeHostUi=true across hub-2 and Swarm's reload script
+  hub2Evals.length = 0;
+  const prevSwarmId = swarmAddedScripts[1].identifier;
+  await rpcHub1('settings.reset');
+  await new Promise(r => setTimeout(r, 20));
+  const defaultLang = DEFAULT_SETTINGS.language;
+  assert.ok(
+    hub2Evals.some(expr => expr.includes(`globalThis.__agyPowertools?.syncSettings?.(${JSON.stringify({ enabled: true, language: defaultLang, localizeHostUi: true })})`)),
+    'settings.reset must broadcast restored localizeHostUi=true to second Hub window'
+  );
+  assert.equal(swarmAddedScripts.length, 3);
+  assert.match(swarmAddedScripts[2].source, new RegExp(`globalThis\\.__agyLocalization\\?\\.apply\\(${JSON.stringify(defaultLang)},false\\)`));
+  assert.ok(swarmRemovedScripts.includes(prevSwarmId));
+
+  // 3. settings.import with localizeHostUi=false broadcasts to hub-2 and updates Swarm's reload script
+  hub2Evals.length = 0;
+  const beforeImportSwarmId = swarmAddedScripts[2].identifier;
+  await rpcHub1('settings.import', { payload: exportSettingsPayload({ language: 'ja', localizeHostUi: false }) });
+  await new Promise(r => setTimeout(r, 20));
+  assert.ok(
+    hub2Evals.some(expr => expr.includes('globalThis.__agyPowertools?.syncSettings?.({"enabled":true,"language":"ja","localizeHostUi":false})')),
+    'settings.import must broadcast imported language + localizeHostUi to second Hub window'
+  );
+  assert.equal(swarmAddedScripts.length, 4);
+  assert.match(swarmAddedScripts[3].source, /"localizeHostUi":false/);
+  assert.match(swarmAddedScripts[3].source, /globalThis\.__agyLocalization\?\.apply\("en",false\)/);
+  assert.ok(swarmRemovedScripts.includes(beforeImportSwarmId));
+});
+
+test('Issue #672: settings.set and settings.reset restart SSH sessions only when sshBin changes', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-host-sshbin-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const store = createSettingsStore(dataDir);
+  let resetCalls = 0;
+  const remote = {
+    resetSessions: async () => { resetCalls += 1; },
+    async close() {}
+  };
+  const { rpc } = await startHost(t, {
+    evaluateProbe: () => ({ result: { value: { isHub: true } } }),
+    options: { dataDir, settings: store, remoteTelemetry: remote }
+  });
+
+  const initial = await rpc('settings.set', undefined, { settings: { compact: false } });
+  assert.equal(initial.sshBin, '');
+  assert.equal(resetCalls, 0);
+
+  const updated = await rpc('settings.set', undefined, { settings: { sshBin: '  /usr/bin/ssh  ' } });
+  assert.equal(updated.sshBin, '/usr/bin/ssh');
+  assert.equal(resetCalls, 1);
+
+  await rpc('settings.set', undefined, { settings: { sshBin: '/usr/bin/ssh' } });
+  assert.equal(resetCalls, 1, 'unchanged sshBin must not reset SSH sessions');
+  await rpc('settings.set', undefined, { settings: { compact: true } });
+  assert.equal(resetCalls, 1, 'other settings must not reset SSH sessions');
+
+  const reset = await rpc('settings.reset');
+  assert.equal(reset.sshBin, '');
+  assert.equal(resetCalls, 2);
+  await rpc('settings.reset');
+  assert.equal(resetCalls, 2, 'reset when sshBin is already empty must not reset SSH sessions');
+
+  const invalid = await rpc('settings.set', undefined, { settings: { sshBin: '-oProxyCommand=calc' } });
+  assert.ok(invalid.error);
+  assert.equal(resetCalls, 2);
+});
+
+test('Issue #672: nativeSource emits WSL/SSH env override flags and attach forwards them', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-native-sshbin-flags-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const bundle = {
+    dashboard: '',
+    cache: '',
+    accountHelpers: '',
+    zhTw: '',
+    promptEnhanceHotkey: '',
+    bindings: '',
+    scripts: '',
+    bundleHash: 'stub-sshbin'
+  };
+  const base = {
+    dataDir,
+    settingsObj: { ...DEFAULT_SETTINGS },
+    fxRate: 7.2,
+    fxRates: { CNY: 7.2, EUR: 0.9, JPY: 150, GBP: 0.8, KRW: 1350, TWD: 32, HKD: 7.8 },
+    pricingRates: [],
+    customCss: '',
+    prompts: [],
+    composerDrafts: { drafts: {}, tombstones: {} },
+    bundle
+  };
+  const plain = nativeSource(origin, [], base);
+  assert.match(plain, /globalThis\.__agyWslEnvironment=false;/);
+  assert.match(plain, /globalThis\.__agySshBinEnvOverride=false;/);
+  const flagged = nativeSource(origin, [], { ...base, wslEnvironment: true, sshBinEnvOverride: true });
+  assert.match(flagged, /globalThis\.__agyWslEnvironment=true;/);
+  assert.match(flagged, /globalThis\.__agySshBinEnvOverride=true;/);
+
+  const host = await startHost(t, {
+    env: { ANTIGRAVITY_SSH_BIN: '/usr/bin/ssh' },
+    evaluateProbe: () => ({ result: { value: { isHub: true } } })
+  });
+  const attachScript = host.calls.find(call => call.method === 'Page.addScriptToEvaluateOnNewDocument');
+  assert.ok(attachScript, 'attach must inject nativeSource');
+  assert.match(attachScript.params.source, /globalThis\.__agyWslEnvironment=false;/);
+  assert.match(attachScript.params.source, /globalThis\.__agySshBinEnvOverride=true;/);
+});
+
+test('nativeSource closed-scope boot uses cached fast bridge when valid and falls back cleanly on stale hints', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-native-boot-hints-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const stubBundle = {
+    dashboard: 'const modelIdentity=0,timestampToMs=0,resolveWeeklyQuotaWindow=0,dateRange=0,summarizeRequests=0,overviewSummaryRangeKey=0,subscriptionIdentity=0,cacheObservation=0,distributionModels=0,summarizeDevices=0,distributionDevices=0,projectIdentity=0,summarizeProjects=0,distributionProjects=0,annotateCacheAnomalies=0,isBufferedTailFlush=0,resolveRequestSpeed=0,robustPeakTps=0,classifyModelRouting=0,extractAccountSwitchTimestamps=0,annotateModelRoutingSwitches=0,summarizeResponseModels=0,summarizeModelVariants=0,encodeCompactRows=0,decodeCompactRows=0;',
+    cache: '',
+    accountHelpers: 'const resolveCurrentAccount=0,quotaGroupMeta=0,resolveModelQuotaGroup=0,accountBucketStatus=0,summarizeAccountQuota=0,formatRelativeTime=0,formatResetCountdown=0,formatCompactCountdown=0,accountInitials=0,selectAutoSwitchCandidate=0,weeklyPaceSummary=0,buildBurnCurveSparkline=0,formatBurnSpan=0,buildQuotaCapacityChart=()=>({});',
+    zhTw: 'const toZhTw=0;',
+    promptEnhanceHotkey: 'const DEFAULT_PROMPT_ENHANCE_HOTKEY=0,validatePromptEnhanceHotkey=0,normalizePromptEnhanceHotkey=0,isValidPromptEnhanceHotkey=0,parsePromptEnhanceHotkey=0,formatPromptEnhanceHotkey=0,capturePromptEnhanceHotkeyEvent=0,matchPromptEnhanceHotkey=0;',
+    bindings: 'globalThis.__agyResolveNativeBindings = (...args) => globalThis.__testResolve(...args);',
+    scripts: 'globalThis.__agyMounted = { names: globalThis.__agyNativeBindingNames, failure: globalThis.__agyScopeHookFailure };',
+    bundleHash: 'stub-hash-1'
+  };
+
+  const runBoot = async ({ bindingHints, resolveImpl, hostImpl, lexicalSetup = '' }) => {
+    const src = nativeSource(origin, ['d1', 'd2'], {
+      dataDir,
+      settingsObj: { ...DEFAULT_SETTINGS, customCssEnabled: false },
+      fxRate: 7.2,
+      fxRates: { CNY: 7.2, EUR: 0.9, JPY: 150, GBP: 0.8, KRW: 1350, TWD: 32, HKD: 7.8 },
+      pricingRates: [],
+      customCss: '',
+      bundle: stubBundle,
+      readBindingHints: true
+    });
+    const hostCalls = [];
+    const resolveCalls = [];
+    const ctx = {
+      location: { origin },
+      document: { head: {}, body: {} },
+      ReactDOM: { createRoot: () => {} },
+      createFileRoute: () => {},
+      console: { error() {}, warn() {}, log() {} },
+      setTimeout,
+      clearTimeout,
+      __testResolve(declared, opts) {
+        resolveCalls.push({ declared, opts });
+        return resolveImpl(declared, opts, ctx);
+      },
+      __agyPowertoolsHost(raw) {
+        const req = JSON.parse(raw);
+        hostCalls.push(req);
+        queueMicrotask(() => {
+          const res = req.method === 'native.getBindingHints' ? { hints: bindingHints } : hostImpl(req);
+          ctx.__agyPowertoolsReceive?.(req.id, res);
+        });
+      }
+    };
+    ctx.window = ctx;
+    ctx.top = ctx;
+    ctx.globalThis = ctx;
+    runInNewContext(`${lexicalSetup}\n${src}`, ctx);
+    assert.equal(typeof ctx.__agyAccounts.buildQuotaCapacityChart, 'function');
+    for (let i = 0; i < 40 && !ctx.__agyMounted && !ctx.__agyCompatibilityError; i += 1) {
+      await new Promise(r => setTimeout(r, 10));
+    }
+    return { ctx, hostCalls, resolveCalls };
+  };
+
+  // 1. Warm hit: uses single-pause bridgeAndHookFast, skips bridgeScope & installScopeHooks
+  const optionalNames = { sidebarItems: 'fnSidebar', nativeContextMenu: 'fnContextMenu' };
+  const knownHooks = ['fnResolve', 'fnSeg', 'fnMenu', ...Object.values(optionalNames)];
+  const knownSymbols = ['symA', ...knownHooks];
+  const warm = await runBoot({
+    bindingHints: { closedScope: true, resolvedNames: knownSymbols, hookNames: knownHooks },
+    resolveImpl: () => ({
+      bindings: { B: {}, resolve: () => {}, segment: () => {}, menu: () => {} },
+      names: { HC: 'symA', resolve: 'fnResolve', segment: 'fnSeg', menu: 'fnMenu', ...optionalNames }
+    }),
+    hostImpl: req => {
+      if (req.method === 'native.bridgeAndHookFast') {
+        return { ok: true, exported: knownSymbols.length, hooked: knownHooks, reused: [], failed: [] };
+      }
+      return { ok: true };
+    }
+  });
+  assert.ok(warm.ctx.__agyMounted, 'Warm fast-path must mount');
+  assert.equal(warm.ctx.__agyMounted.failure, undefined);
+  assert.equal(warm.ctx.__agyNativeBootPending, undefined);
+  assert.deepEqual(warm.hostCalls.map(c => c.method), ['native.getBindingHints', 'native.bridgeAndHookFast']);
+  assert.deepEqual(JSON.parse(JSON.stringify(warm.resolveCalls[0].opts)), { candidateNames: knownSymbols, skipGlobalEval: true });
+
+  // 2. Stale hints: clears hints, falls back to full bridgeScope + installScopeHooks, and saves fresh hints
+  const stale = await runBoot({
+    bindingHints: { closedScope: true, resolvedNames: ['oldA'], hookNames: ['oldResolve'] },
+    lexicalSetup: 'const d2 = "newA"; globalThis.readLexical = name => (0, eval)(name);',
+    resolveImpl: (declared, opts, ctx) => {
+      const component = !opts?.candidateNames && !opts?.skipGlobalEval && declared.includes('d2') && ctx.readLexical('d2');
+      if (!component) throw new Error('Antigravity compatibility: missing HC');
+      return {
+        bindings: { B: {}, resolve: () => {}, segment: () => {}, menu: () => {} },
+        names: { HC: component, resolve: 'newResolve', segment: 'newSeg', menu: 'newMenu' }
+      };
+    },
+    hostImpl: req => {
+      if (req.method === 'native.bridgeAndHookFast') return { ok: true, exported: 1, hooked: [], reused: [], failed: [] };
+      if (req.method === 'native.bridgeScope') return { ok: true, exported: 19500 };
+      if (req.method === 'native.installScopeHooks') return { ok: true, hooked: req.names, reused: [], failed: [] };
+      return { ok: true };
+    }
+  });
+  assert.ok(stale.ctx.__agyMounted, 'Stale hint fallback must still mount cleanly');
+  assert.equal(stale.ctx.__agyMounted.names.HC, 'newA');
+  assert.equal(stale.ctx.__agyMounted.failure, undefined);
+  assert.equal(stale.ctx.__agyNativeBootPending, undefined);
+  const methods = stale.hostCalls.map(c => c.method);
+  assert.ok(methods.includes('native.bridgeAndHookFast'));
+  assert.ok(methods.includes('native.clearBindingHints'));
+  assert.ok(methods.includes('native.bridgeScope'));
+  assert.ok(methods.includes('native.installScopeHooks'));
+  const saveCall = stale.hostCalls.find(c => c.method === 'native.saveBindingHints');
+  assert.ok(saveCall, 'Fallback recovery must persist refreshed binding hints');
+  assert.equal(saveCall.closedScope, true);
+  assert.deepEqual(saveCall.hookNames, ['newResolve', 'newSeg', 'newMenu']);
+
+  for (const closedScope of [true, false]) {
+    const incomplete = await runBoot({
+      bindingHints: { closedScope, resolvedNames: ['symA', 'fnResolve', 'fnSeg', 'fnMenu'], hookNames: ['fnResolve', 'fnSeg', 'fnMenu'] },
+      resolveImpl: (_declared, opts) => ({
+        bindings: {},
+        names: { HC: 'symA', resolve: 'fnResolve', segment: 'fnSeg', menu: 'fnMenu', ...(!opts?.candidateNames && optionalNames) }
+      }),
+      hostImpl: req => {
+        if (req.method === 'native.bridgeAndHookFast') return { ok: true, hooked: req.hookNames };
+        if (req.method === 'native.installScopeHooks') return { ok: true, hooked: req.names };
+        return { ok: true };
+      }
+    });
+    assert.deepEqual(incomplete.ctx.__agyMounted?.names.sidebarItems, 'fnSidebar');
+    assert.deepEqual(incomplete.ctx.__agyMounted?.names.nativeContextMenu, 'fnContextMenu');
+    assert.deepEqual(incomplete.hostCalls.find(c => c.method === 'native.saveBindingHints')?.hookNames, knownHooks);
+    assert.equal(incomplete.hostCalls.some(c => c.method === 'native.bridgeScope'), closedScope);
+    if (closedScope) assert.deepEqual(incomplete.hostCalls.find(c => c.method === 'native.installScopeHooks')?.names, knownHooks);
+  }
+
+  // 3. Transient pause_timeout must NOT wipe cached hints while falling back to full bridgeScope
+  const transient = await runBoot({
+    bindingHints: { closedScope: true, resolvedNames: ['symA'], hookNames: ['fnResolve'] },
+    resolveImpl: () => ({
+      bindings: { B: {}, resolve: () => {}, segment: () => {}, menu: () => {} },
+      names: { HC: 'symA', resolve: 'fnResolve', segment: 'fnSeg', menu: 'fnMenu' }
+    }),
+    hostImpl: req => {
+      if (req.method === 'native.bridgeAndHookFast') return { ok: false, reason: 'pause_timeout' };
+      if (req.method === 'native.bridgeScope') return { ok: true, exported: 19500 };
+      if (req.method === 'native.installScopeHooks') return { ok: true, hooked: req.names, reused: [], failed: [] };
+      return { ok: true };
+    }
+  });
+  assert.ok(transient.ctx.__agyMounted);
+  assert.equal(transient.hostCalls.some(c => c.method === 'native.clearBindingHints'), false);
+});
+
+test('startNativeIntegration uses adaptive cold-start polling (<2s attach) while throttling onMissingDebugPort to 4s', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-adaptive-poll-'));
+  const portFile = join(dataDir, 'DevToolsActivePort');
+  writeFileSync(portFile, '54998');
+  const target = { id: 'hub', type: 'page', url: origin, title: 'Antigravity', webSocketDebuggerUrl: 'ws://127.0.0.1:54998/devtools/page/hub' };
+  let fetchCalls = 0;
+  let missingPortCalls = 0;
+  let attachedAt = 0;
+  const startedAt = Date.now();
+  t.mock.method(globalThis, 'fetch', async () => {
+    fetchCalls += 1;
+    if (fetchCalls < 3) throw new Error('ECONNREFUSED');
+    return { ok: true, json: async () => [target] };
+  });
+  const host = startNativeIntegration({
+    dataDir,
+    portFile,
+    wsl: false,
+    settings: { get: () => ({ ...DEFAULT_SETTINGS, enabled: true }) },
+    parseSessionData: () => ({}),
+    onStatus() {},
+    onMissingDebugPort() { missingPortCalls += 1; },
+    discover: async () => [],
+    connect: async () => ({
+      socket: { addEventListener() {}, close() {} },
+      onEvent() {},
+      async send(method, params = {}) {
+        if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } };
+        if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'script' };
+        if (method === 'Runtime.evaluate' && params.expression?.includes('const isHub=')) {
+          return { result: { value: { ua: 'Antigravity/2.39.0', isHub: true, title: 'Antigravity', sshHost: '', sshKind: '' } } };
+        }
+        if (method === 'Runtime.evaluate' && !attachedAt) attachedAt = Date.now();
+        return { result: { value: true } };
+      }
+    })
+  });
+  t.after(async () => {
+    await host();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+  await host.ready;
+  for (let i = 0; i < 60 && !attachedAt; i += 1) {
+    await new Promise(r => setTimeout(r, 40));
+  }
+  const elapsedMs = attachedAt - startedAt;
+  assert.ok(attachedAt > 0, 'Host must attach after debug port comes up');
+  assert.ok(elapsedMs < 2000, `Adaptive cold-start polling should attach in <2s instead of 4s+ (took ${elapsedMs}ms)`);
+  assert.equal(fetchCalls, 3);
+  assert.equal(missingPortCalls, 1, 'onMissingDebugPort must remain throttled to >=4s cadence');
+});
+
+test('WSL revealUri validates before requesting host fallback and keeps SSH blocked', async t => {
+  const options = { wsl: true };
+  const { rpc, localFile } = await startHost(t, {
+    platform: 'linux', options, evaluateProbe: () => ({ result: { value: { isHub: true } } })
+  });
+  const uri = pathToFileURL(localFile).href;
+  assert.deepEqual(await rpc('file.revealUri', `${uri}:12:3`), { ok: true, path: localFile, uri: '' });
+  assert.match((await rpc('file.revealUri', `${uri}.missing`)).error, /不存在/);
+  const ssh = await startHost(t, {
+    platform: 'linux', options, evaluateProbe: () => ({ result: { value: { isHub: true, sshKind: 'ssh' } } })
+  });
+  for (const method of ['file.revealUri', 'file.reveal']) assert.match((await ssh.rpc(method, uri)).error, /SSH/);
+});
+
+test('Issue #649: local window falls back to chunked fetchBundleFromPage when direct readLocalBundle fails', async t => {
+  const cacheDir = mkdtempSync(join(tmpdir(), 'agy-local-chunked-'));
+  t.after(() => rmSync(cacheDir, { recursive: true, force: true }));
+  const localSource = `const LocalAlpha=1;const pad="${'a'.repeat(NATIVE_BUNDLE_CHUNK_CHARS - 20)}😀";function LocalBeta(){}`;
+  const page = createPageBundleClient({ source: localSource, headers: { etag: '"local-v1"' } });
+  let directAttempts = 0;
+  let capturedOpts = null;
+  const baseDiscover = createNativeDeclarationCache({
+    directory: cacheDir,
+    request: async () => {
+      directAttempts += 1;
+      throw Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:54999'), { code: 'ECONNREFUSED' });
+    }
+  });
+  let discoveredNames = null;
+  await startHost(t, {
+    options: {
+      wsl: false,
+      connect: async () => ({
+        socket: { addEventListener() {}, close() {} },
+        onEvent() {},
+        async send(method, params = {}) {
+          if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } };
+          if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'script' };
+          if (method === 'Runtime.evaluate' && params.expression?.includes('const isHub=')) {
+            return { result: { value: { ua: 'Antigravity/2.41.0', isHub: true, sshKind: '', sshHost: '', title: 'Antigravity' } } };
+          }
+          if (method === 'Runtime.evaluate' || method === 'Runtime.callFunctionOn' || method === 'Runtime.releaseObject') {
+            return page.send(method, params);
+          }
+          return {};
+        }
+      }),
+      discover: async (targetOrigin, opts) => {
+        capturedOpts = opts;
+        discoveredNames = await baseDiscover(targetOrigin, opts);
+        return discoveredNames;
+      }
+    }
+  });
+
+  assert.equal(directAttempts, 1, 'local window still attempts direct request first');
+  assert.equal(capturedOpts?.preferFallback, undefined, 'local window must not set preferFallback');
+  assert.deepEqual([...discoveredNames], ['LocalAlpha', 'pad', 'LocalBeta']);
+
+  const fetchEvalCalls = page.calls.filter(call => call.method === 'Runtime.evaluate' && call.params.expression?.startsWith('fetch('));
+  assert.equal(fetchEvalCalls.length, 1);
+  assert.equal(fetchEvalCalls[0].params.returnByValue, false, 'local window fallback must use chunked mode (returnByValue: false)');
+  const chunkCalls = page.calls.filter(call => call.method === 'Runtime.callFunctionOn');
+  assert.ok(chunkCalls.length >= 3, 'chunked fallback must read metadata + multiple chunks');
+  assert.equal(page.state.released, 'bundle-object-1', 'chunked fallback must release the remote bundle object');
+});
+
+test('Issue #649: /health exposes debugPortReached and sanitized lastPollError across missing port, /json/list failure, zero targets, attach failure, and recovery', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-health-diag-'));
+  const portFile = join(dir, 'DevToolsActivePort');
+  const statuses = [];
+  let mode = 'missing-port';
+  let attachShouldFail = false;
+  const hubTarget = { id: 'hub-1', type: 'page', title: 'Antigravity', url: origin, webSocketDebuggerUrl: 'ws://127.0.0.1:54999/devtools/page/hub-1' };
+  const otherTarget = { id: 'other-1', type: 'page', title: 'Blank Page', url: 'http://127.0.0.1:54999/blank', webSocketDebuggerUrl: 'ws://127.0.0.1:54999/devtools/page/other-1' };
+
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (mode === 'refused') {
+      throw Object.assign(new TypeError('fetch failed'), {
+        cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:54999'), { code: 'ECONNREFUSED' })
+      });
+    }
+    if (mode === 'http-503') {
+      return { ok: false, status: 503, json: async () => [] };
+    }
+    if (mode === 'zero-targets') {
+      return { ok: true, json: async () => [otherTarget] };
+    }
+    return { ok: true, json: async () => [hubTarget] };
+  });
+
+  const host = startNativeIntegration({
+    dataDir: dir,
+    portFile,
+    wsl: false,
+    env: {},
+    settings: { get: () => ({ ...DEFAULT_SETTINGS, enabled: true }) },
+    parseSessionData: () => ({}),
+    onStatus: msg => statuses.push(msg),
+    discover: async () => [],
+    connect: async () => {
+      if (attachShouldFail) {
+        throw new Error(`CDP attach failed for ws://127.0.0.1:54999/devtools/page/hub-1?token=secret123 at ${portFile}`);
+      }
+      return {
+        socket: { addEventListener() {}, close() {} },
+        onEvent() {},
+        async send(method, params = {}) {
+          if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } };
+          if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'script' };
+          if (method === 'Runtime.evaluate' && params.expression?.includes('const isHub=')) {
+            return { result: { value: { ua: 'Antigravity/2.41.0', isHub: true, title: 'Antigravity', sshHost: '', sshKind: '' } } };
+          }
+          return { result: { value: true } };
+        }
+      };
+    }
+  });
+  t.after(async () => {
+    await host();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  // 1. Missing DevToolsActivePort -> debugPortReached: false, sanitized ENOENT without local path, deduplicated log
+  await host.ready;
+  let health = await host.health();
+  assert.equal(health.connected, false);
+  assert.equal(health.debugPortReached, false);
+  assert.match(health.lastPollError, /ENOENT/);
+  assert.ok(!health.lastPollError.includes(dir), 'lastPollError must not leak local filesystem paths');
+  const statusCountAfterFirstMissing = statuses.length;
+  await host.check();
+  assert.equal(statuses.length, statusCountAfterFirstMissing, 'identical poll failures must be deduplicated in logs');
+
+  // 2. /json/list ECONNREFUSED -> debugPortReached: false, sanitized ECONNREFUSED
+  writeFileSync(portFile, '54999\n');
+  mode = 'refused';
+  await host.check();
+  health = await host.health();
+  assert.equal(health.connected, false);
+  assert.equal(health.debugPortReached, false);
+  assert.match(health.lastPollError, /ECONNREFUSED/);
+  assert.ok(statuses.some(s => s.includes('ECONNREFUSED')), 'discovery failure detail must be logged');
+
+  // 3. /json/list HTTP 503 -> debugPortReached: false, sanitized HTTP status
+  mode = 'http-503';
+  await host.check();
+  health = await host.health();
+  assert.equal(health.connected, false);
+  assert.equal(health.debugPortReached, false);
+  assert.match(health.lastPollError, /503/);
+
+  // 4. Zero matched targets -> debugPortReached: true, lastPollError cleared to null
+  mode = 'zero-targets';
+  await host.check();
+  health = await host.health();
+  assert.equal(health.connected, false);
+  assert.equal(health.debugPortReached, true);
+  assert.equal(health.lastPollError, null);
+  assert.deepEqual(health.pageTargets, [{ title: 'Blank Page', matched: false }]);
+
+  // 5. attach() failure -> debugPortReached: true, connected: false, sanitized lastPollError
+  mode = 'hub';
+  attachShouldFail = true;
+  await host.check();
+  health = await host.health();
+  assert.equal(health.connected, false);
+  assert.equal(health.debugPortReached, true);
+  assert.match(health.lastPollError, /CDP attach failed/);
+  assert.ok(!health.lastPollError.includes('secret123'), 'URL query tokens must be stripped from lastPollError');
+  assert.ok(!health.lastPollError.includes(dir), 'local paths must be stripped from lastPollError');
+
+  // 6. Connected -> debugPortReached: true, connected: true, lastPollError cleared to null
+  attachShouldFail = false;
+  await host.check();
+  health = await host.health();
+  assert.equal(health.connected, true);
+  assert.equal(health.debugPortReached, true);
+  assert.equal(health.lastPollError, null);
+});
+
+test('Issue #649: sanitizePollError strips query tokens, secrets, and paths while preserving error codes', () => {
+  assert.equal(
+    sanitizePollError(Object.assign(new Error("ENOENT: no such file or directory, open '/Users/alice/Library/Application Support/Antigravity/DevToolsActivePort'"), { code: 'ENOENT' })),
+    'ENOENT: no such file or directory'
+  );
+  const agg = Object.assign(new TypeError('fetch failed'), {
+    cause: Object.assign(new AggregateError([Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:9222'), { code: 'ECONNREFUSED' })], ''), { code: 'ECONNREFUSED' })
+  });
+  assert.equal(sanitizePollError(agg), 'connect ECONNREFUSED 127.0.0.1:9222');
+  const leaky = new Error('Proxy error http://user:pass@127.0.0.1:7890/json/list?token=mysecret&key=123 at C:\\Users\\alice\\app\\file.txt');
+  const clean = sanitizePollError(leaky);
+  assert.ok(!clean.includes('user:pass'));
+  assert.ok(!clean.includes('mysecret'));
+  assert.ok(!clean.includes('C:\\Users\\alice'));
+});
+
+test('Issue #649: leaked NODE_OPTIONS=--use-env-proxy / NODE_USE_ENV_PROXY=1 emits one-time sanitized warning and bypasses proxy on loopback /json/list', async t => {
+  assert.deepEqual(detectLeakedEnvProxyConfig({}), []);
+  assert.deepEqual(detectLeakedEnvProxyConfig({ NODE_USE_ENV_PROXY: '0', NODE_OPTIONS: '--max-old-space-size=4096' }), []);
+  assert.deepEqual(detectLeakedEnvProxyConfig({ NODE_OPTIONS: '--max-old-space-size=4096 --use-env-proxy' }), ['NODE_OPTIONS=--use-env-proxy']);
+  assert.deepEqual(detectLeakedEnvProxyConfig({ NODE_USE_ENV_PROXY: '1', NODE_OPTIONS: '--use-env-proxy --title=secret' }), ['NODE_OPTIONS=--use-env-proxy', 'NODE_USE_ENV_PROXY=1']);
+
+  const dir = mkdtempSync(join(tmpdir(), 'agy-env-proxy-guard-'));
+  const portFile = join(dir, 'DevToolsActivePort');
+  const server = createServer((req, res) => {
+    if (req.url === '/json/list') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify([]));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address();
+  writeFileSync(portFile, `${port}\n`);
+
+  const statuses = [];
+  // Simulate globalThis.fetch failing because leaked env proxy intercepted 127.0.0.1
+  t.mock.method(globalThis, 'fetch', async () => {
+    throw Object.assign(new TypeError('fetch failed'), {
+      cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:1'), { code: 'ECONNREFUSED' })
+    });
+  });
+
+  const host = startNativeIntegration({
+    dataDir: dir,
+    portFile,
+    wsl: false,
+    env: {
+      NODE_USE_ENV_PROXY: '1',
+      NODE_OPTIONS: '--use-env-proxy --secret-flag=supersecret',
+      HTTP_PROXY: 'http://user:pass@127.0.0.1:1'
+    },
+    settings: { get: () => ({ ...DEFAULT_SETTINGS, enabled: true }) },
+    parseSessionData: () => ({}),
+    onStatus: msg => statuses.push(msg),
+    discover: async () => []
+  });
+  t.after(async () => {
+    await host();
+    await new Promise(resolve => server.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  await host.ready;
+  await host.check();
+  const warnings = statuses.filter(msg => msg.includes('NODE_USE_ENV_PROXY=1') && msg.includes('NODE_OPTIONS=--use-env-proxy'));
+  assert.equal(warnings.length, 1, 'env proxy diagnostic warning must be emitted exactly once at startup');
+  assert.ok(!warnings[0].includes('supersecret'), 'warning must not leak raw NODE_OPTIONS values');
+  assert.ok(!warnings[0].includes('user:pass'), 'warning must not leak proxy credentials');
+
+  const health = await host.health();
+  assert.equal(health.debugPortReached, true, 'direct loopback fallback must reach /json/list when leaked env proxy breaks fetch');
+  assert.equal(health.lastPollError, null);
 });

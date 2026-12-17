@@ -13,6 +13,7 @@ import {
   exportSettingsPayload,
   sanitizeImportedSettings
 } from '../lib/settings.mjs';
+import { clearAcpDiscoveryCaches } from '../lib/acp-discovery.mjs';
 import {
   flushPendingAnalyticsWrites,
   resolveUsageDataDirs,
@@ -20,6 +21,7 @@ import {
 } from '../lib/analytics.mjs';
 import { readDatabase } from '../lib/database.mjs';
 import { summarizeRequests } from '../lib/dashboard.mjs';
+import { createQuotaTracker } from '../lib/quota.mjs';
 import { buildPeerSnapshot, preparePeerRequests } from '../lib/usage-sync.mjs';
 import { toZhTw } from '../lib/zh-tw.mjs';
 
@@ -68,7 +70,7 @@ function writeSyntheticConversationDb(rootDir, conversationId, { requestId = 're
   return dbPath;
 }
 
-function createPanelsContext({ dashboard, settings = {}, language = 'zh-CN' } = {}) {
+function createPanelsContext({ dashboard, settings = {}, language = 'zh-CN', listAcpSources = null } = {}) {
   const componentStates = new Map();
   let activeKey = 'default';
   let hookIdx = 0;
@@ -102,6 +104,10 @@ function createPanelsContext({ dashboard, settings = {}, language = 'zh-CN' } = 
     includeSafetyMonitor: false,
     includeT3Acp: false,
     includeOrcaAcp: false,
+    includeExternalAcp: false,
+    extraAcpDirs: [],
+    disabledAcpSourceIds: [],
+    externalSubagents: false,
     composerGitBar: false,
     multiAccount: false,
     ...settings
@@ -143,7 +149,8 @@ function createPanelsContext({ dashboard, settings = {}, language = 'zh-CN' } = 
     request: async () => ({}),
     change: patch => { Object.assign(currentOpts, patch); patches.push(patch); return Promise.resolve(); },
     loadDashboard: async () => dashboard || null,
-    loadAccounts: async () => null
+    loadAccounts: async () => null,
+    ...(typeof listAcpSources === 'function' ? { listAcpSources } : {})
   });
   const expand = (node, keyPrefix = 'root') => {
     if (node == null || typeof node === 'boolean') return null;
@@ -182,7 +189,7 @@ function createPanelsContext({ dashboard, settings = {}, language = 'zh-CN' } = 
     patches,
     renderSettings: () => { activeKey = 'settings'; hookIdx = 0; return expand(panels.Settings(), 'settings'); },
     renderEvents: () => { activeKey = 'events'; hookIdx = 0; return expand(panels.EventTable({ dashboard }), 'events'); },
-    renderOverview: () => { activeKey = 'overview'; hookIdx = 0; return expand(panels.Overview(), 'overview'); },
+    renderOverview: () => { activeKey = 'overview'; hookIdx = 0; return expand(panels.Overview({ dashboard }), 'overview'); },
     find,
     findAll,
     textOf
@@ -271,9 +278,10 @@ test('T3 ACP disabled mode performs zero I/O on ~/.t3 and T3CODE_HOME paths', t 
   }
 });
 
-test('T3 ACP discovery deduplicates junctions/aliases, reads zero credential files, stays read-only, and preserves unattributed external source', async t => {
+test('T3 ACP discovery deduplicates junctions/aliases, reads only offline token email without secret leaks, counts into matching account quota, and supports readExternalAcpEmail=false fallback', async t => {
   const root = mkdtempSync(join(tmpdir(), 'agy-t3-discover-'));
   t.after(async () => {
+    clearAcpDiscoveryCaches();
     await flushPendingAnalyticsWrites({ timeoutMs: 0 });
     rmSync(root, { recursive: true, force: true });
   });
@@ -282,35 +290,51 @@ test('T3 ACP discovery deduplicates junctions/aliases, reads zero credential fil
   const providersDir = join(t3Home, 'userdata', 'providers', 'antigravity');
   const realProfile = join(providersDir, 'hash-real');
   const realAcp = join(realProfile, 'antigravity-acp');
-  const sec = Math.floor(Date.now() / 1000) - 120;
+  const nowMs = Date.now();
+  const sec = Math.floor(nowMs / 1000) - 120;
 
-  writeSyntheticConversationDb(primary, 'conv-app', { requestId: 'req-app', inTok: 150, sec });
-  writeSyntheticConversationDb(realAcp, 'conv-t3', { requestId: 'req-t3', inTok: 420, sec: sec + 5 });
+  writeSyntheticConversationDb(primary, 'conv-app', { requestId: 'req-app', model: 'Gemini 4 Neon', inTok: 1000000, outTok: 50000, sec });
+  writeSyntheticConversationDb(realAcp, 'conv-t3', { requestId: 'req-t3', model: 'Gemini 4 Neon', inTok: 500000, outTok: 25000, sec: sec + 5 });
+  writeSyntheticConversationDb(realAcp, 'conv-t3-2', { requestId: 'req-t3-2', model: 'Gemini 4 Neon', inTok: 500000, outTok: 25000, sec: sec + 10 });
 
-  // Place sensitive OAuth/profile/settings files inside T3 ACP directory and ensure they are NEVER read.
-  const credFiles = [
-    join(realAcp, 'antigravity-oauth-token'),
+  // Place real OAuth token with id_token_email plus forbidden files that must NEVER be read.
+  const tokenFile = join(realAcp, 'antigravity-oauth-token');
+  writeFileSync(tokenFile, JSON.stringify({
+    auth_method: 'oauth',
+    id_token_email: 'T3User@Example.com',
+    token: {
+      access_token: 'ya29.SECRET-T3-ACCESS-TOKEN',
+      refresh_token: '1//SECRET-T3-REFRESH-TOKEN',
+      token_type: 'Bearer'
+    }
+  }));
+  const forbiddenFiles = [
     join(realAcp, 'oauth.json'),
     join(realAcp, 'settings.json'),
     join(realProfile, 'profile.json')
   ];
-  for (const file of credFiles) writeFileSync(file, JSON.stringify({ email: 'secret-t3@example.com', token: 'secret-tok' }));
+  for (const file of forbiddenFiles) writeFileSync(file, JSON.stringify({ email: 'forbidden@example.com', token: 'forbidden-tok' }));
 
   // Create a junction (Windows) or directory symlink (POSIX) pointing to the exact same profile.
   const aliasProfile = join(providersDir, 'hash-alias');
   symlinkSync(realProfile, aliasProfile, process.platform === 'win32' ? 'junction' : 'dir');
 
-  const credReads = [];
+  const forbiddenReads = [];
+  const tokenReads = [];
   const origReadFile = fs.readFileSync;
   const readMock = t.mock.method(fs, 'readFileSync', (p, ...rest) => {
     const normalized = String(p || '').replace(/\\/g, '/').toLowerCase();
-    if (normalized.includes('oauth') || normalized.includes('profile.json') || normalized.endsWith('/antigravity-acp/settings.json')) {
-      credReads.push(String(p));
+    if (normalized.endsWith('/oauth.json') || normalized.endsWith('/profile.json') || normalized.endsWith('/antigravity-acp/settings.json')) {
+      forbiddenReads.push(String(p));
+    }
+    if (normalized.endsWith('/antigravity-oauth-token')) {
+      tokenReads.push(String(p));
     }
     return origReadFile(p, ...rest);
   });
   syncBuiltinESMExports();
   try {
+    clearAcpDiscoveryCaches();
     const discovered = resolveUsageDataDirs(primary, {
       includeCli: false,
       includeT3Acp: true,
@@ -324,37 +348,94 @@ test('T3 ACP discovery deduplicates junctions/aliases, reads zero credential fil
       env: { T3CODE_HOME: t3Home },
       force: true
     });
-    assert.equal(credReads.length, 0, `Must never read T3 credential/profile files: ${credReads.join(', ')}`);
+    assert.equal(forbiddenReads.length, 0, `Must never read settings.json/profile.json/oauth.json: ${forbiddenReads.join(', ')}`);
     assert.equal(existsSync(join(realAcp, 'plugin_data')), false, 'Must never write plugin_data inside T3 ACP dir');
+
+    const serializedDash = JSON.stringify(dash);
+    assert.equal(serializedDash.includes('SECRET-T3-ACCESS-TOKEN'), false);
+    assert.equal(serializedDash.includes('SECRET-T3-REFRESH-TOKEN'), false);
+    assert.equal(serializedDash.includes('ya29.'), false);
 
     const t3Events = dash.requests.filter(r => r.source === 't3');
     const appEvents = dash.requests.filter(r => r.source === 'app');
-    assert.equal(t3Events.length, 1, 'Alias junction must not double-count T3 requests');
+    assert.equal(t3Events.length, 2, 'Alias junction must not double-count T3 requests');
     assert.equal(appEvents.length, 1);
-    assert.equal(t3Events[0].id, 'req-t3');
-    assert.equal(t3Events[0].unattributedExternal, true);
-    assert.equal(t3Events[0].accountEmail, undefined);
+    for (const evt of t3Events) {
+      assert.equal(evt.accountEmail, 't3user@example.com');
+      assert.equal(evt.unattributedExternal, undefined);
+    }
+
+    // Matching account quota counts attributed T3 requests; other accounts remain isolated.
+    const quotaDir = join(root, 'quota-state');
+    const tracker = createQuotaTracker(quotaDir);
+    const rates = [{ model: 'gemini-4-neon', input: 2, output: 12, cache: 0.2 }];
+    const groups = [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.9, resetTimeMs: nowMs + 4 * 3600_000 }] }];
+    const matchingQuota = tracker.observe(groups, dash.requests, rates, nowMs, 't3user@example.com', { includeCli: false, includeT3Acp: true });
+    assert.equal(matchingQuota.estimates[0].observedRequests, 3, 'App + 2 attributed T3 requests must count for matching account');
+
+    const otherQuotaDir = join(root, 'quota-state-other');
+    const otherTracker = createQuotaTracker(otherQuotaDir);
+    const otherQuota = otherTracker.observe(groups, dash.requests, rates, nowMs, 'other@example.com', { includeCli: false, includeT3Acp: true });
+    assert.equal(otherQuota.estimates[0].observedRequests, 1, 'T3 requests attributed to t3user must stay isolated from other@example.com');
 
     // Summarize requests must filter t3 alongside app cleanly.
     const fullRange = { start: 0, end: Date.now() + 60_000 };
     const t3Only = summarizeRequests(dash.requests, fullRange, [], { source: 't3' });
     const appOnly = summarizeRequests(dash.requests, fullRange, [], { source: 'app' });
-    assert.equal(t3Only.requests.length, 1);
+    assert.equal(t3Only.requests.length, 2);
     assert.equal(appOnly.requests.length, 1);
 
-    // Peer usage-sync must preserve unattributedExternal and never backfill peer desktop email onto T3 requests.
-    const prepared = preparePeerRequests(dash.requests, {
+    // Peer usage-sync must preserve explicit T3 accountEmail and never overwrite with peer desktop email.
+    const preparedAttributed = preparePeerRequests(dash.requests, {
       deviceId: 'peer-1',
       deviceName: 'Peer Box',
       fallbackEmail: 'peer-desktop@example.com'
     });
-    const syncedT3 = prepared.find(r => r.id === 'req-t3');
-    const syncedApp = prepared.find(r => r.id === 'req-app');
-    assert.ok(syncedT3);
-    assert.equal(syncedT3.source, 't3');
-    assert.equal(syncedT3.unattributedExternal, true);
-    assert.equal(syncedT3.accountEmail || '', '');
+    const syncedT3Attr = preparedAttributed.find(r => r.id === 'req-t3');
+    const syncedApp = preparedAttributed.find(r => r.id === 'req-app');
+    assert.equal(syncedT3Attr?.accountEmail, 't3user@example.com');
+    assert.equal(syncedT3Attr?.unattributedExternal, undefined);
     assert.equal(syncedApp?.accountEmail, 'peer-desktop@example.com');
+
+    // When readExternalAcpEmail is false, zero token reads occur and events stay unattributedExternal.
+    tokenReads.length = 0;
+    const noEmailDash = usageDashboard(primary, {
+      includeCli: false,
+      includeT3Acp: true,
+      readExternalAcpEmail: false,
+      env: { T3CODE_HOME: t3Home },
+      force: true
+    });
+    assert.equal(tokenReads.length, 0, 'readExternalAcpEmail=false must make zero token reads');
+    const unattrT3 = noEmailDash.requests.filter(r => r.source === 't3');
+    assert.equal(unattrT3.length, 2);
+    for (const evt of unattrT3) {
+      assert.equal(evt.unattributedExternal, true);
+      assert.equal(evt.accountEmail, undefined);
+    }
+    const preparedUnattr = preparePeerRequests(noEmailDash.requests, {
+      deviceId: 'peer-1',
+      deviceName: 'Peer Box',
+      fallbackEmail: 'peer-desktop@example.com'
+    });
+    const syncedUnattr = preparedUnattr.find(r => r.id === 'req-t3');
+    assert.equal(syncedUnattr?.unattributedExternal, true);
+    assert.equal(syncedUnattr?.accountEmail || '', '');
+
+    // When no token file exists at all, events also stay unattributedExternal with zero token reads.
+    rmSync(tokenFile, { force: true });
+    clearAcpDiscoveryCaches();
+    tokenReads.length = 0;
+    const missingTokenDash = usageDashboard(primary, {
+      includeCli: false,
+      includeT3Acp: true,
+      env: { T3CODE_HOME: t3Home },
+      force: true
+    });
+    assert.equal(tokenReads.length, 0);
+    const missingTokenT3 = missingTokenDash.requests.find(r => r.id === 'req-t3');
+    assert.equal(missingTokenT3?.unattributedExternal, true);
+    assert.equal(missingTokenT3?.accountEmail, undefined);
   } finally {
     readMock.mock.restore();
     syncBuiltinESMExports();
@@ -475,23 +556,34 @@ test('Settings unified extraUsageSources group and EventTable T3 pill/filter wor
   assert.ok(groupPanel, 'Unified extraUsageSources panel must render under features');
   const groupText = ui.textOf(groupHead) + ' ' + ui.textOf(groupPanel);
   assert.match(groupText, /合并统计其他来源用量/);
-  assert.match(groupText, /1 \/ 4/);
+  assert.match(groupText, /1 \/ 3/);
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(groupText), false);
 
-  // All four sub-switches live inside the unified group and preserve legacy testids.
+  // Only three mutually exclusive switches live inside the unified group (no duplicate T3/Orca switches).
   assert.ok(ui.find(groupPanel, 'agy-setting-row-includeCliUsage'));
   assert.ok(ui.find(groupPanel, 'agy-setting-row-includeSafetyMonitor'));
-  assert.ok(ui.find(groupPanel, 'agy-setting-row-includeT3Acp'));
-  assert.ok(ui.find(groupPanel, 'agy-setting-row-includeOrcaAcp'));
+  assert.ok(ui.find(groupPanel, 'agy-setting-row-includeExternalAcp'));
+  assert.equal(ui.find(groupPanel, 'agy-setting-row-includeT3Acp'), null);
+  assert.equal(ui.find(groupPanel, 'agy-setting-row-includeOrcaAcp'), null);
 
-  ui.find(groupPanel, 'agy-setting-includeT3Acp').props.onCheckedChange(true);
-  assert.equal(ui.currentOpts.includeT3Acp, true);
+  ui.find(groupPanel, 'agy-setting-includeExternalAcp').props.onCheckedChange(true);
+  assert.equal(ui.currentOpts.includeExternalAcp, true);
   tree = ui.renderSettings();
-  assert.match(ui.textOf(ui.find(tree, 'agy-setting-row-extraUsageSources')), /2 \/ 4/);
+  assert.match(ui.textOf(ui.find(tree, 'agy-setting-row-extraUsageSources')), /2 \/ 3/);
 
-  // Settings search must match T3 Code ACP as well as group title and legacy sources.
+  // Turning off the single External ACP switch also clears legacy includeT3Acp/includeOrcaAcp flags.
+  ui.currentOpts.includeT3Acp = true;
+  ui.currentOpts.includeOrcaAcp = true;
+  ui.find(tree, 'agy-setting-includeExternalAcp').props.onCheckedChange(false);
+  assert.equal(ui.currentOpts.includeExternalAcp, false);
+  assert.equal(ui.currentOpts.includeT3Acp, false);
+  assert.equal(ui.currentOpts.includeOrcaAcp, false);
+  tree = ui.renderSettings();
+  assert.match(ui.textOf(ui.find(tree, 'agy-setting-row-extraUsageSources')), /1 \/ 3/);
+
+  // Settings search must match T3 Code, Orca, group title, and legacy sources.
   const searchInput = ui.find(tree, 'agy-settings-search');
-  for (const query of ['T3 Code', '合并统计其他来源用量', '检查模型消耗', 'Antigravity CLI']) {
+  for (const query of ['T3 Code', 'Orca', '合并统计其他来源用量', '检查模型消耗', 'Antigravity CLI']) {
     searchInput.props.onChange({ target: { value: query } });
     const filtered = ui.renderSettings();
     assert.ok(ui.find(filtered, 'agy-setting-row-extraUsageSources'), `Search "${query}" must reveal extraUsageSources group`);
@@ -537,4 +629,193 @@ test('Settings unified extraUsageSources group and EventTable T3 pill/filter wor
   const safetyPills = safetyUi.findAll(safetyEventsTree, n => n?.props?.className === 'pt-source-tag' && n?.props?.['data-source'] === 'safety');
   assert.equal(safetyPills.length, 1);
   assert.equal(safetyUi.textOf(safetyPills[0]).trim(), '权限审核');
+});
+
+test('Cloud has its own request badge and source filters in Requests and Overview', () => {
+  const timestampMs = Date.now() - 60_000;
+  const requests = [
+    { id: 'app-1', conversationId: 'app-session', model: 'Gemini 4 Carbon (High)', source: 'app' },
+    { id: 'cloud-1', conversationId: 'cloud-session', model: 'Gemini 4 Neon (High)', source: 'cloud' }
+  ].map(row => ({ ...row, timestampMs, inputTokens: 100, outputTokens: 10, retryErrors: [], status: 'success' }));
+  const ui = createPanelsContext({ dashboard: { requests }, language: 'zh-TW' });
+  const events = ui.renderEvents();
+  const badges = tree => ui.findAll(tree, node => node.props?.['data-testid'] === 'agy-request-source-badge');
+  const badge = badges(events).find(node => node.props['data-source'] === 'cloud');
+  assert.equal(ui.textOf(badge).trim(), 'Cloud');
+  assert.equal(badge.props.translate, 'no');
+  assert.equal(badge.props['data-pt-tip'], 'Antigravity 雲端工作階段');
+  const option = ui.find(events, 'agy-source-filter-cloud');
+  assert.equal(ui.textOf(option).trim(), 'Cloud');
+  option.props.onClick();
+  assert.deepEqual(badges(ui.renderEvents()).map(node => node.props['data-source']), ['cloud']);
+  const overviewOption = ui.find(ui.renderOverview(), 'agy-overview-source-filter-cloud');
+  assert.equal(ui.textOf(overviewOption).trim(), 'Cloud');
+});
+
+test('Settings ExternalAcpSourcesManager, EventTable acp badge, and ExternalSubagents without redundant native wakeup toggle work cleanly', async () => {
+  const now = Date.now();
+  const listCalls = [];
+  const discovered = [
+    { id: 'acp-111111111111', dataDir: '/srv/t3/acp', source: 't3', label: 'T3 Code', origin: 'preset', accountEmail: 'alice@example.com', enabled: true },
+    { id: 'acp-222222222222', dataDir: '/srv/zed/acp', source: 'acp', label: 'Zed', origin: 'process', accountEmail: '', enabled: true }
+  ];
+  const ui = createPanelsContext({
+    settings: { includeExternalAcp: true, accountPrivacyMode: true, externalSubagents: true },
+    dashboard: {
+      requests: [
+        { id: 'r-app', conversationId: 'c1', source: 'app', timestampMs: now - 30_000, model: 'Gemini 4 Neon', inputTokens: 100, cacheReadTokens: 0, outputTokens: 20, status: 'success', retryErrors: [] },
+        { id: 'r-zed', conversationId: 'c2', source: 'acp', acpLabel: 'Zed', accountEmail: 'alice@example.com', timestampMs: now - 10_000, model: 'Gemini 4 Neon', inputTokens: 200, cacheReadTokens: 0, outputTokens: 40, status: 'success', retryErrors: [] }
+      ]
+    },
+    listAcpSources: async opts => {
+      listCalls.push({ ...(opts || {}) });
+      return { sources: discovered };
+    }
+  });
+
+  // 1. Features tab -> ExternalAcpSourcesManager loads sources on refresh, masks email under accountPrivacyMode, toggles source, opens collapsible custom dir input & adds/removes
+  let tree = ui.renderSettings();
+  ui.find(tree, 'agy-settings-cat-features').props.onClick();
+  tree = ui.renderSettings();
+
+  assert.ok(ui.find(tree, 'agy-acp-sources-manager'), 'ExternalAcpSourcesManager must render when includeExternalAcp is enabled');
+  ui.find(tree, 'agy-acp-sources-refresh').props.onClick();
+  await new Promise(r => setImmediate(r));
+  assert.equal(listCalls.some(c => c.force === true), true, 'Refresh button must call listAcpSources({ force: true })');
+  tree = ui.renderSettings();
+
+  assert.ok(ui.find(tree, 'agy-acp-source-acp-111111111111'));
+  assert.ok(ui.find(tree, 'agy-acp-source-acp-222222222222'));
+  const maskedEmailText = ui.textOf(ui.find(tree, 'agy-acp-source-email-acp-111111111111')).trim();
+  assert.equal(maskedEmailText.includes('alice@example.com'), false, 'accountPrivacyMode must mask ACP account email');
+  assert.match(maskedEmailText, /\*/);
+  assert.equal(ui.textOf(ui.find(tree, 'agy-acp-source-email-acp-222222222222')).trim(), '未识别账号');
+
+  // Toggle individual source disabled
+  ui.find(tree, 'agy-acp-source-toggle-acp-111111111111').props.onChange();
+  assert.deepEqual([...ui.currentOpts.disabledAcpSourceIds], ['acp-111111111111']);
+
+  // Collapsible custom directory input stays hidden until "+ Custom directory" is clicked
+  tree = ui.renderSettings();
+  assert.equal(ui.find(tree, 'agy-acp-custom-dir-input'), null);
+  ui.find(tree, 'agy-acp-custom-dir-toggle').props.onClick();
+  tree = ui.renderSettings();
+  ui.find(tree, 'agy-acp-custom-dir-input').props.onChange({ target: { value: '/custom/opencode/acp' } });
+  tree = ui.renderSettings();
+  ui.find(tree, 'agy-acp-custom-dir-add').props.onClick();
+  assert.deepEqual([...ui.currentOpts.extraAcpDirs], ['/custom/opencode/acp']);
+  tree = ui.renderSettings();
+  assert.equal(ui.find(tree, 'agy-acp-custom-dir-input'), null, 'Custom directory bar should collapse after adding');
+  ui.find(tree, 'agy-acp-custom-dir-remove-0').props.onClick();
+  assert.deepEqual([...ui.currentOpts.extraAcpDirs], []);
+
+  // 2. EventTable renders generic ACP badge with acpLabel and External ACP source filter
+  const eventsTree = ui.renderEvents();
+  const acpPills = ui.findAll(eventsTree, n => n?.props?.className === 'pt-source-tag' && n?.props?.['data-source'] === 'acp');
+  assert.equal(acpPills.length, 1);
+  assert.equal(ui.textOf(acpPills[0]).trim(), 'Zed');
+  assert.equal(ui.textOf(ui.find(eventsTree, 'agy-source-filter-acp')).trim(), '外部 ACP');
+  assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(ui.textOf(eventsTree)), false);
+
+  // 3. Advanced tab -> ExternalSubagentsSection keeps native auto-wakeup built-in without exposing a redundant UI switch
+  tree = ui.renderSettings();
+  ui.find(tree, 'agy-settings-cat-beta').props.onClick();
+  tree = ui.renderSettings();
+  assert.equal(ui.find(tree, 'agy-setting-externalNativeWakeup'), null, 'externalNativeWakeup should stay built-in with no redundant Settings switch');
+});
+
+test('ExternalAcpSourcesManager quota toggle button binds, excludes, and restores account attribution cleanly', async () => {
+  const discovered = [
+    {
+      id: 'acp-111111111111',
+      dataDir: '/srv/orca/acp',
+      source: 'orca',
+      label: 'Orca',
+      origin: 'preset',
+      detectedEmail: 'alice@example.com',
+      accountEmail: 'alice@example.com',
+      quotaOverride: '',
+      enabled: true
+    },
+    {
+      id: 'acp-222222222222',
+      dataDir: '/srv/zed/acp',
+      source: 'acp',
+      label: 'Zed',
+      origin: 'manual',
+      detectedEmail: '',
+      accountEmail: '',
+      quotaOverride: '',
+      enabled: true
+    }
+  ];
+  const ui = createPanelsContext({
+    settings: { includeExternalAcp: true },
+    listAcpSources: async () => ({ sources: discovered })
+  });
+  let tree = ui.renderSettings();
+  ui.find(tree, 'agy-settings-cat-features').props.onClick();
+  tree = ui.renderSettings();
+  ui.find(tree, 'agy-acp-sources-refresh').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+
+  const orcaBtn = ui.find(tree, 'agy-acp-source-quota-toggle-acp-111111111111');
+  assert.equal(orcaBtn.props['data-active'], 'true');
+  assert.equal(ui.textOf(orcaBtn).trim(), '计入额度');
+  assert.match(ui.textOf(ui.find(tree, 'agy-acp-source-email-acp-111111111111')), /一致/);
+
+  // Click to exclude Orca from current account quota
+  orcaBtn.props.onClick({ preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual({ ...ui.currentOpts.externalAcpQuotaEmails }, { 'acp-111111111111': '__none__' });
+  tree = ui.renderSettings();
+  assert.equal(ui.find(tree, 'agy-acp-source-quota-toggle-acp-111111111111').props['data-active'], 'false');
+  assert.equal(ui.textOf(ui.find(tree, 'agy-acp-source-quota-toggle-acp-111111111111')).trim(), '不计入额度');
+  assert.match(ui.textOf(ui.find(tree, 'agy-acp-source-email-acp-111111111111')), /已排除/);
+
+  // Click unattributed Zed to bind to active account email, then click again to unbind cleanly
+  const zedBtn = ui.find(tree, 'agy-acp-source-quota-toggle-acp-222222222222');
+  assert.equal(zedBtn.props['data-active'], 'false');
+  zedBtn.props.onClick({ preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual({ ...ui.currentOpts.externalAcpQuotaEmails }, { 'acp-111111111111': '__none__', 'acp-222222222222': 'alice@example.com' });
+  tree = ui.renderSettings();
+  assert.equal(ui.find(tree, 'agy-acp-source-quota-toggle-acp-222222222222').props['data-active'], 'true');
+  ui.find(tree, 'agy-acp-source-quota-toggle-acp-222222222222').props.onClick({ preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual({ ...ui.currentOpts.externalAcpQuotaEmails }, { 'acp-111111111111': '__none__' });
+  assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(ui.textOf(tree)), false);
+});
+
+test('ExternalAcpSourcesManager displays aggregated Orca sessionCount and multi-account detectedEmails cleanly', async () => {
+  const discovered = [
+    {
+      id: 'acp-999999999999',
+      dataDir: '/Users/alice/Library/Application Support/orca/agy-sessions',
+      source: 'orca',
+      label: 'Orca',
+      origin: 'preset',
+      detectedEmail: 'bob@example.com',
+      detectedEmails: ['alice@example.com', 'bob@example.com'],
+      accountEmail: 'bob@example.com',
+      quotaOverride: '',
+      enabled: true,
+      sessionCount: 93
+    }
+  ];
+  const ui = createPanelsContext({
+    settings: { includeExternalAcp: true },
+    listAcpSources: async () => ({ sources: discovered })
+  });
+  let tree = ui.renderSettings();
+  ui.find(tree, 'agy-settings-cat-features').props.onClick();
+  tree = ui.renderSettings();
+  ui.find(tree, 'agy-acp-sources-refresh').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+
+  const row = ui.find(tree, 'agy-acp-source-acp-999999999999');
+  assert.ok(row);
+  assert.match(ui.textOf(row), /agy-sessions \(93\)/);
+  assert.match(ui.textOf(ui.find(tree, 'agy-acp-source-email-acp-999999999999')), /alice@example\.com \(一致, 2 账号\)/);
+  assert.equal(ui.find(tree, 'agy-acp-source-quota-toggle-acp-999999999999').props['data-active'], 'true');
+  assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(ui.textOf(tree)), false);
 });

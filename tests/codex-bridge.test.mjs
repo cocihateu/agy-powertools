@@ -26,6 +26,7 @@ import {
   readCodexRolloutContext,
   runCodexExec
 } from '../lib/codex-bridge.mjs';
+import { runCodexWorker } from '../lib/external-agent.mjs';
 
 function makeTempDir(prefix = 'agy-codex-test-') {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -48,7 +49,7 @@ function makeFakeSpawnForNodeScript(scriptPath, expectedBin) {
   };
 }
 
-test('detectCodexBinary probes PATH, MSIX, LOCALAPPDATA, macOS/Linux paths, enforces exit code 0, and respects 20s TTL cache', async () => {
+test('detectCodexBinary probes PATH, MSIX, LOCALAPPDATA, macOS/Linux paths, enforces exit code 0, and respects the cache TTL', async () => {
   clearCodexCaches();
   let clock = 100_000;
   let probeCalls = 0;
@@ -74,7 +75,7 @@ test('detectCodexBinary probes PATH, MSIX, LOCALAPPDATA, macOS/Linux paths, enfo
   assert.equal(noneRes.fromPath, false);
   const callsAfterFirst = probeCalls;
 
-  // Within 20s TTL -> cached result, zero additional probes
+  // Within the cache TTL, reuse the result without running any probes.
   clock += CODEX_BINARY_CACHE_TTL_MS - 1000;
   const cachedRes = await detectCodexBinary({
     platform: 'win32',
@@ -179,6 +180,134 @@ test('detectCodexBinary probes PATH, MSIX, LOCALAPPDATA, macOS/Linux paths, enfo
   assert.equal(linuxRes.path, linuxBin);
   assert.equal(linuxRes.source, 'codex-cli');
   assert.equal(linuxRes.fromPath, true);
+});
+
+test('detectCodexBinary finds the Microsoft Store binary after a 3.5 second Appx probe', async t => {
+  clearCodexCaches();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const tmp = makeTempDir();
+  t.after(tmp.clean);
+  const installLocation = join(tmp.dir, 'WindowsApps', 'OpenAI.Codex');
+  const exe = join(installLocation, 'app', 'resources', 'codex.exe');
+  const appxStarted = Promise.withResolvers();
+
+  const pending = detectCodexBinary({
+    platform: 'win32',
+    home: tmp.dir,
+    env: {},
+    existsFn: path => path === exe,
+    spawnFn: (cmd, args, opts) => {
+      const child = makeIdleCodexChild();
+      child.exitCode = null;
+      const finish = (code, stdout = '') => {
+        child.stdout.end(stdout);
+        child.exitCode = code;
+        child.emit('close', code);
+      };
+      if (cmd === 'powershell.exe') {
+        assert.equal(opts.shell, false);
+        assert.match(args.at(-1), /Get-AppxPackage -Name 'OpenAI\.Codex'/);
+        setTimeout(() => finish(0, `${installLocation}\r\n`), 3_500);
+        appxStarted.resolve();
+      } else if (cmd === 'where.exe') {
+        queueMicrotask(() => finish(1));
+      } else {
+        assert.equal(cmd, exe);
+        assert.deepEqual(args, ['--version']);
+        queueMicrotask(() => finish(0, 'codex-cli 0.171.0\n'));
+      }
+      return child;
+    }
+  });
+
+  await Promise.race([appxStarted.promise, pending]);
+  t.mock.timers.tick(3_500);
+  const detected = await pending;
+  assert.equal(detected.available, true);
+  assert.equal(detected.path, exe);
+  assert.equal(detected.source, 'codex-desktop');
+});
+
+test('listCodexModels reports Appx timeouts and retries when the short binary cache expires', async t => {
+  clearCodexCaches();
+  const tmp = makeTempDir();
+  t.after(tmp.clean);
+  let clock = 100_000;
+  let appxCalls = 0;
+  const opts = {
+    platform: 'win32',
+    home: tmp.dir,
+    env: {},
+    now: () => clock,
+    existsFn: () => false,
+    execFn: async (cmd, _args, { timeoutMs }) => {
+      if (cmd === 'where.exe') return { ok: false, exitCode: 1, stdout: '' };
+      assert.equal(cmd, 'powershell.exe');
+      assert.equal(timeoutMs, 10_000);
+      appxCalls += 1;
+      return appxCalls === 1
+        ? { ok: false, timedOut: true, stdout: '' }
+        : { ok: true, exitCode: 0, stdout: '' };
+    }
+  };
+
+  const timedOut = await listCodexModels(opts);
+  assert.equal(timedOut.available, false);
+  assert.equal(timedOut.statusCode, 'windows-store-detection-timeout');
+  assert.equal(timedOut.statusMessage, 'Detection of Microsoft Store OpenAI Codex timed out. Try again shortly.');
+
+  clock += 14_999;
+  await assert.rejects(runCodexWorker({
+    target: 'codex::default',
+    prompt: 'Inspect workspace',
+    cwd: tmp.dir,
+    listCodexModelsFn: () => listCodexModels(opts)
+  }), {
+    code: 'codex-unavailable',
+    message: timedOut.statusMessage
+  });
+  assert.deepEqual(await listCodexModels(opts), timedOut);
+  assert.equal(appxCalls, 1);
+
+  clock += 1;
+  const retried = await listCodexModels(opts);
+  assert.equal(appxCalls, 2);
+  assert.equal(retried.available, false);
+  assert.equal(retried.statusCode, undefined);
+  assert.equal(retried.statusMessage, undefined);
+});
+
+test('detectCodexBinary caches a clean Appx no-match result for 120 seconds', async t => {
+  clearCodexCaches();
+  const tmp = makeTempDir();
+  t.after(tmp.clean);
+  let clock = 100_000;
+  let appxCalls = 0;
+  const opts = {
+    platform: 'win32',
+    home: tmp.dir,
+    env: {},
+    now: () => clock,
+    existsFn: () => false,
+    execFn: async cmd => {
+      if (cmd === 'where.exe') return { ok: false, exitCode: 1, stdout: '' };
+      assert.equal(cmd, 'powershell.exe');
+      appxCalls += 1;
+      return { ok: true, exitCode: 0, stdout: '' };
+    }
+  };
+
+  const missing = await detectCodexBinary(opts);
+  assert.equal(missing.available, false);
+  assert.equal(missing.statusMessage, undefined);
+
+  clock += 119_999;
+  assert.deepEqual(await detectCodexBinary(opts), missing);
+  assert.equal(appxCalls, 1);
+
+  clock += 1;
+  assert.deepEqual(await detectCodexBinary(opts), missing);
+  assert.equal(appxCalls, 2);
 });
 
 test('detectCodexBinary resolves native codex.exe from Windows npm shims and APPDATA\\npm fallback without spawning .cmd shims', async () => {
@@ -977,6 +1106,32 @@ test('Codex child proxy env prefers explicit values, then Powertools settings, t
   }
 });
 
+test('runCodexExec uses the system proxy after opting out of standalone proxy inheritance', async t => {
+  const tmp = makeTempDir();
+  t.after(tmp.clean);
+  const dir = join(tmp.dir, '.gemini', 'antigravity', 'plugin_data', 'agy-powertools');
+  mkdirSync(dir, { recursive: true });
+  const proxyUrl = 'http://managed.example:8080';
+  const proxySettings = { proxyEnabled: true, proxyUrl, proxyExternalSubagents: false };
+  writeFileSync(join(dir, 'settings.json'), JSON.stringify(proxySettings));
+  const observed = [];
+  const stop = new Error('spawn captured');
+  const run = inherit => runCodexExec({
+    binPath: process.execPath,
+    prompt: 'test',
+    home: tmp.dir,
+    env: { http_proxy: proxyUrl },
+    proxySettings: { ...proxySettings, proxyExternalSubagents: inherit },
+    readSystemProxies: async () => [{ url: 'socks5h://system.example:1080' }],
+    spawnFn: (_command, _args, { env }) => { observed.push(env); throw stop; }
+  });
+  await assert.rejects(run(true), /spawn captured/);
+  await assert.rejects(run(false), /spawn captured/);
+  assert.equal(observed[0].http_proxy, proxyUrl);
+  assert.equal(observed[1].http_proxy, undefined);
+  assert.equal(observed[1].ALL_PROXY, 'socks5h://system.example:1080');
+});
+
 test('runCodexExec streams JSONL events for new and resume runs, preserves exact case & sandbox_mode, computes telemetry, and handles stdin errors explicitly', async () => {
   const tmp = makeTempDir('agy-codex-exec-');
   try {
@@ -1301,7 +1456,11 @@ test('runCodexExec resume uses rollout delta when turn.completed usage is thread
       now: () => {
         nowCalls += 1;
         return nowCalls === 1 ? 0 : 1000;
-      }
+      },
+      monotonicNow: (() => {
+        let monoCalls = 0;
+        return () => (monoCalls++ === 0 ? 0 : 1000);
+      })()
     });
 
     assert.equal(result.ok, true);
@@ -1329,6 +1488,8 @@ test('inferContextWindowLimit resolves prefixed and case-varied model slugs cons
   assert.equal(inferContextWindowLimit('cpa/o4-mini'), 258_400);
   assert.equal(inferContextWindowLimit('cpa/GPT-4.1'), 1_000_000);
   assert.equal(inferContextWindowLimit('google/Gemini-2.5-Pro'), 1_000_000);
+  assert.equal(inferContextWindowLimit('codex::deepseek/DeepSeek-V4-Chat'), 1_000_000);
+  assert.equal(inferContextWindowLimit('deepseek/deepseek-v40'), 128_000);
   assert.equal(inferContextWindowLimit('anthropic/Claude-Sonnet-4'), 200_000);
 });
 
@@ -2089,4 +2250,59 @@ test('missing or unavailable Codex is quiet and the failed discovery is throttle
       spawnFn() { assert.fail('Absent CLI must not launch'); } });
     assert.equal(await missing({ ephemeral: true }), null);
   } finally { clean(); }
+});
+
+test('runCodexExec speedTps excludes startup latency and unioned parallel local tool intervals', async () => {
+  const tmp = makeTempDir('agy-codex-decode-tps-');
+  try {
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdin = new PassThrough();
+    child.exitCode = null;
+    child.killed = false;
+    child.kill = () => { child.killed = true; };
+
+    let monoClock = 0;
+    const emitEventAt = (atMs, event) => {
+      monoClock = atMs;
+      child.stdout.write(`${JSON.stringify(event)}\n`);
+    };
+
+    child.stdin.end = (_data, _enc, cb) => {
+      setImmediate(() => {
+        if (typeof cb === 'function') cb(null);
+        // 500ms CLI cold startup before turn starts
+        emitEventAt(400, { type: 'thread.started', thread_id: 'thr_speed_union' });
+        emitEventAt(500, { type: 'turn.started' });
+        emitEventAt(700, { type: 'item.completed', item: { id: 'r1', type: 'reasoning', text: 'Planning commands.' } });
+        // Two overlapping parallel local tools: [700..1500] and [900..1700] => union is 1000ms (not 1600ms)
+        emitEventAt(700, { type: 'item.started', item: { id: 'c1', type: 'command_execution' } });
+        emitEventAt(900, { type: 'item.started', item: { id: 'f1', type: 'file_change' } });
+        emitEventAt(1500, { type: 'item.completed', item: { id: 'c1', type: 'command_execution', command: 'echo ok', exit_code: 0 } });
+        emitEventAt(1700, { type: 'item.completed', item: { id: 'f1', type: 'file_change', changes: [] } });
+        emitEventAt(2500, { type: 'item.completed', item: { id: 'a1', type: 'agent_message', text: 'Done.' } });
+        // Active turn window = 2500 - 500 = 2000ms; minus unioned local tools (1000ms) = 1000ms model generation -> 120 tok/s
+        emitEventAt(2500, { type: 'turn.completed', usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 120 } });
+        child.stdout.end();
+        child.exitCode = 0;
+        child.emit('close', 0);
+      });
+    };
+
+    const res = await runCodexExec({
+      binPath: join(tmp.dir, 'codex'),
+      prompt: 'Measure active generation speed',
+      cwd: tmp.dir,
+      spawnFn: () => child,
+      now: (() => { let c = 0; return () => (c++ === 0 ? 0 : 2500); })(),
+      monotonicNow: () => monoClock
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.durationMs, 2500);
+    assert.equal(res.speedTps, 120);
+  } finally {
+    tmp.clean();
+  }
 });

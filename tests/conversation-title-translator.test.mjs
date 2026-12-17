@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
@@ -40,7 +40,7 @@ test('free translation falls back after 4500ms, then dispatches two segments and
   const source = ['Inspect the first module.', 'Review the second module.', 'Verify the third module.'];
   const deltas = [];
   const run = translator.translate({
-    text: source.join('\n\n'), targetLang: 'zh-CN', useCache: false,
+    text: source.join('\n\n'), targetLang: 'zh-CN', engine: 'auto', useCache: false,
     onDelta: (delta, text) => deltas.push([delta, text])
   });
   assert.deepEqual(requests, [['html', 4500]]);
@@ -245,6 +245,30 @@ test('placeholder detection, title skipping, and sanitization protect non-transl
   assert.equal(sanitizeTranslatedTitle('Same Title', 'Same Title'), '');
   assert.equal(sanitizeTranslatedTitle('   ', 'Original'), '');
   assert.equal(sanitizeTranslatedTitle('x'.repeat(250), 'Original').length, 200);
+});
+
+test('shouldSkipConversationTitle translates Thai, Arabic, and Greek titles instead of treating them as letterless', () => {
+  const thai = 'การแปลชื่อบทสนทนา';
+  const arabic = 'ترجمة عنوان المحادثة';
+  const greek = 'Μετάφραση τίτλου συνομιλίας';
+
+  // Non-target Unicode scripts must not be miscounted as 0 letters and skipped.
+  assert.equal(shouldSkipConversationTitle(thai, 'zh-CN'), false);
+  assert.equal(shouldSkipConversationTitle(thai, 'en'), false);
+  assert.equal(shouldSkipConversationTitle(arabic, 'zh-CN'), false);
+  assert.equal(shouldSkipConversationTitle(arabic, 'en'), false);
+  assert.equal(shouldSkipConversationTitle(greek, 'zh-CN'), false);
+  assert.equal(shouldSkipConversationTitle(greek, 'en'), false);
+
+  // Titles already in the target language are still skipped.
+  assert.equal(shouldSkipConversationTitle(thai, 'th'), true);
+  assert.equal(shouldSkipConversationTitle('สวัสดีชาวโลก', 'th'), true);
+
+  // Non-letter, single-letter, numeric, acronym, and placeholder titles remain skipped.
+  for (const value of ['!!', '...', '12345', '42', 'α', 'x', 'API', 'New Conversation']) {
+    assert.equal(shouldSkipConversationTitle(value, 'zh-CN'), true, `Expected skip for ${JSON.stringify(value)}`);
+    assert.equal(shouldSkipConversationTitle(value, 'en'), true, `Expected skip for ${JSON.stringify(value)}`);
+  }
 });
 
 test('createConversationTitleAutoRenamer has zero idle cost when disabled or missing loopback service', async () => {
@@ -822,13 +846,13 @@ test('createThinkingTranslator supports useCache: false and kind: title for free
   }
 });
 
-test('sidecars/inspector/main.mjs wires betaSidebarTitleTranslateSince, syncTitleRenamer, and paths.home for updateStatus', () => {
+test('sidecars/inspector/main.mjs wires betaSidebarTitleTranslateSince, translation settings, and paths.home for updateStatus', () => {
   const mainSrc = readFileSync(new URL('../sidecars/inspector/main.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(mainSrc, /updateStatus\(\s*undefined\b/);
   assert.match(mainSrc, /update:\s*await updateStatus\(paths\.home,\s*version\)/);
   assert.match(mainSrc, /onUpdateStatus:\s*\(\)\s*=>\s*updateStatus\(paths\.home,\s*version\)/);
   assert.match(mainSrc, /betaSidebarTitleTranslateSince\s*=\s*Date\.now\(\)/);
-  assert.match(mainSrc, /stop\.syncTitleRenamer\?\.\(\)/);
+  assert.match(mainSrc, /stop\.syncTranslationSettings\(prev, next, nextPatch\)/);
 });
 
 test('createConversationTitleAutoRenamer honors betaTranslateTargetLang independently from UI language and resets retries on change', async () => {
@@ -916,14 +940,16 @@ test('createConversationTitleAutoRenamer honors betaTranslateTargetLang independ
   }
 });
 
-test('Issue #304: falls back to state.summary when annotations.title is empty, skips pinned conversations, and expands/retries title maxTokens for reasoning models', async () => {
+test('Issue #304: falls back to state.summary when annotations.title is empty, keeps historical pinned untouched while translating new pinned per #420, and expands/retries title maxTokens for reasoning models', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-title-304-'));
   try {
     const t0 = Date.parse('2026-12-02T10:00:00Z');
     const createdIso = '2026-12-02T10:05:00Z';
+    const historicalIso = '2026-12-02T09:55:00Z';
     const convs = new Map([
       ['conv-summary-only', { id: 'conv-summary-only', metadata: { createTime: createdIso }, annotations: { title: '' }, state: { summary: 'Refactor quota pace bar' } }],
-      ['conv-pinned', { id: 'conv-pinned', metadata: { createTime: createdIso }, annotations: { title: 'Pinned English Title', pinned: true } }]
+      ['conv-pinned', { id: 'conv-pinned', metadata: { createTime: createdIso }, annotations: { title: 'Pinned English Title', pinned: true } }],
+      ['conv-pinned-old', { id: 'conv-pinned-old', metadata: { createTime: historicalIso }, annotations: { title: 'Historical Pinned Title', pinned: true } }]
     ]);
     const updates = [];
     const fetcher = async (url, init) => {
@@ -955,10 +981,11 @@ test('Issue #304: falls back to state.summary when annotations.title is empty, s
 
     const res = await renamer.pollOnce();
     assert.equal(res.ok, true);
-    assert.equal(res.renamed, 1);
+    assert.equal(res.renamed, 2);
     assert.equal(convs.get('conv-summary-only').annotations.title, '已译 Refactor quota pace bar');
-    assert.equal(convs.get('conv-pinned').annotations.title, 'Pinned English Title');
-    assert.equal(updates.length, 1);
+    assert.equal(convs.get('conv-pinned').annotations.title, '已译 Pinned English Title');
+    assert.equal(convs.get('conv-pinned-old').annotations.title, 'Historical Pinned Title');
+    assert.equal(updates.length, 2);
 
     // Reasoning model gets 2048 budget directly; non-reasoning model returning empty content retries at 2048
     const aiPayloads = [];
@@ -1059,7 +1086,8 @@ test('custom AI title rules rewrite same-language titles once using the independ
   for (const [id, title] of [['url', 'https://example.com'], ['path', 'src/settings.mjs'], ['folder', 'src/components'], ['acronym', 'HTTP'], ['placeholder', 'New Conversation']]) {
     rows.set(id, { id, metadata: sameMetadata, annotations: { title } });
   }
-  rows.set('pinned', { id: 'pinned', metadata: sameMetadata, conversation: { annotations: { title: '保留这段旧标题', pinned: true } } });
+  const historicalMetadata = { createTime: new Date(Date.parse(sameMetadata.createTime) - 60_000).toISOString() };
+  rows.set('pinned-old', { id: 'pinned-old', metadata: historicalMetadata, conversation: { annotations: { title: '保留这段旧标题', pinned: true } } });
   assert.equal(extractConversationTitle({ annotations: { title: '   ' }, conversation: { annotations: { title: '内层标题' } } }), '内层标题');
   assert.deepEqual(await renamer.pollOnce(), { ok: true, renamed: 1 });
   assert.deepEqual(updates, [['target', '更新限额统计']]);
@@ -1206,4 +1234,475 @@ test('Issue #388: title auto-renamer makes zero ListConversations RPC calls whil
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('provisional state.summary skips do not lock out auto-generated annotations.title and preserve zero idle polling once finalized', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const dir = mkdtempSync(join(tmpdir(), 'agy-title-provisional-'));
+  try {
+    let curNow = Date.parse('2026-12-07T02:00:00Z');
+    const startNow = curNow;
+    const store = new Map([
+      ['conv-zh-then-en', {
+        id: 'conv-zh-then-en',
+        metadata: { createTime: new Date(curNow + 1000).toISOString() },
+        annotations: { title: '' },
+        state: { summary: 'https://github.com/example/repo 更新一下本机的这个插件' }
+      }],
+      ['conv-zh-then-zh', {
+        id: 'conv-zh-then-zh',
+        metadata: { createTime: new Date(curNow + 1000).toISOString() },
+        annotations: { title: '' },
+        state: { summary: '帮我查一下插件为什么没有自动翻译' }
+      }]
+    ]);
+    let listCalls = 0;
+    const updates = [];
+    let watchCb = null;
+    const watcher = { closed: false, unref() {}, on() {}, close() { this.closed = true; } };
+    const tickMicro = async () => { for (let i = 0; i < 6; i++) await new Promise(r => setImmediate(r)); };
+
+    const renamer = createConversationTitleAutoRenamer({
+      getSettings: () => ({ enabled: true, language: 'zh-CN', betaSidebarTitleTranslate: true, betaSidebarTitleTranslateSince: startNow, betaThinkingEngine: 'free' }),
+      translator: { async translate({ text }) { return { ok: true, text: `译:${text}` }; } },
+      env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:42000', ANTIGRAVITY_CSRF_TOKEN: 'tok-prov' },
+      dataDir: dir,
+      conversationsDir: dir,
+      watchDir: (_p, _opts, cb) => { watchCb = cb; return watcher; },
+      pollIntervalMs: 4000,
+      now: () => curNow,
+      fetcher: async (url, init) => {
+        const method = String(url).split('/').pop();
+        const body = JSON.parse(init?.body || '{}');
+        if (method === 'ListConversations') {
+          listCalls += 1;
+          return { ok: true, status: 200, async json() { return { conversations: [...store.values()] }; } };
+        }
+        if (method === 'GetConversation') return { ok: true, status: 200, async json() { return store.get(body.conversationId); } };
+        if (method === 'UpdateConversation') {
+          updates.push([body.conversationId, body.annotations.title]);
+          const conv = store.get(body.conversationId);
+          conv.annotations.title = body.annotations.title;
+          return { ok: true, status: 200, async json() { return conv; } };
+        }
+        throw new Error(`Unexpected ${method}`);
+      }
+    });
+
+    // 1. Initial poll sees provisional Chinese summaries -> marked provisional, triggers bounded retry
+    renamer.sync();
+    await tickMicro();
+    assert.equal(listCalls, 1);
+    assert.equal(store.get('conv-zh-then-en').annotations.title, '');
+    assert.equal(renamer.notifyActivity('conv-zh-then-en'), true);
+
+    // 2. Antigravity generates an English title for conv-zh-then-en and a Chinese title for conv-zh-then-zh
+    store.get('conv-zh-then-en').annotations.title = 'Updating Auto Commit Plugin';
+    store.get('conv-zh-then-zh').annotations.title = '自动翻译排查';
+    curNow += 4500;
+    t.mock.timers.tick(4500);
+    await tickMicro();
+
+    assert.equal(listCalls, 2);
+    assert.deepEqual(updates, [['conv-zh-then-en', '译:Updating Auto Commit Plugin']]);
+    assert.equal(store.get('conv-zh-then-zh').annotations.title, '自动翻译排查');
+
+    // 3. Both conversations are now finalized (non-provisional): subsequent writes trigger zero ListConversations RPCs
+    assert.equal(renamer.notifyActivity('conv-zh-then-en'), false);
+    assert.equal(renamer.notifyActivity('conv-zh-then-zh'), false);
+    watchCb('change', 'conv-zh-then-zh.db-wal');
+    curNow += 300_000;
+    t.mock.timers.tick(300_000);
+    await tickMicro();
+    assert.equal(listCalls, 2, 'Finalized Chinese and translated titles must return to zero idle RPC calls');
+
+    // 4. Summary-only provisional conversation that never gets annotations.title stops retrying after bounded cap
+    store.set('conv-never-explicit', {
+      id: 'conv-never-explicit',
+      metadata: { createTime: new Date(curNow + 1000).toISOString() },
+      annotations: { title: '' },
+      state: { summary: '永远没有生成标题的中文提问' }
+    });
+    watchCb('rename', 'conv-never-explicit.db');
+    curNow += 2000;
+    t.mock.timers.tick(2000);
+    await tickMicro();
+    const listBeforeCap = listCalls;
+    for (let i = 0; i < 8; i += 1) {
+      curNow += 35_000;
+      t.mock.timers.tick(35_000);
+      await tickMicro();
+    }
+    assert.ok(listCalls - listBeforeCap <= 6, `Expected bounded provisional retries (<= 6), got ${listCalls - listBeforeCap}`);
+    const listAtCap = listCalls;
+    curNow += 300_000;
+    t.mock.timers.tick(300_000);
+    await tickMicro();
+    assert.equal(listCalls, listAtCap, 'Must stay completely idle after provisional retry cap is exhausted');
+
+    renamer.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('provisional state.summary race with annotations.title and legacy v1 state self-heal on next poll', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-title-race-v1-'));
+  try {
+    const startMs = Date.parse('2026-12-07T01:00:00Z');
+    const statePath = join(dir, 'title-translate-state.json');
+
+    // Legacy v1 state file has a prematurely skipped Chinese summary whose annotations.title is now English,
+    // plus a finalized Chinese title that should remain untranslated and upgrade to v2 non-provisional.
+    writeFileSync(statePath, JSON.stringify({
+      version: 1,
+      enabledSince: startMs,
+      processed: [
+        {
+          id: 'legacy-missed-en',
+          title: '现在commit是将所有的更改一起commit，能否改成仅将本次对话的更改commit？',
+          translatedTitle: '现在commit是将所有的更改一起commit，能否改成仅将本次对话的更改commit？',
+          processedAt: startMs + 2000
+        },
+        {
+          id: 'legacy-final-zh',
+          title: '已有中文正式标题',
+          translatedTitle: '已有中文正式标题',
+          processedAt: startMs + 3000
+        }
+      ]
+    }), 'utf8');
+
+    const store = new Map([
+      ['legacy-missed-en', {
+        id: 'legacy-missed-en',
+        metadata: { createTime: new Date(startMs + 500).toISOString() },
+        annotations: { title: 'Selective Git Commit Control' },
+        state: { summary: '现在commit是将所有的更改一起commit，能否改成仅将本次对话的更改commit？' }
+      }],
+      ['legacy-final-zh', {
+        id: 'legacy-final-zh',
+        metadata: { createTime: new Date(startMs + 600).toISOString() },
+        annotations: { title: '已有中文正式标题' },
+        state: { summary: '原始提问' }
+      }],
+      ['race-summary-to-title', {
+        id: 'race-summary-to-title',
+        metadata: { createTime: new Date(startMs + 5000).toISOString() },
+        annotations: { title: '' },
+        state: { summary: 'Failed to Push' }
+      }]
+    ]);
+
+    const updates = [];
+    const renamer = createConversationTitleAutoRenamer({
+      getSettings: () => ({ enabled: true, language: 'zh-CN', betaSidebarTitleTranslate: true, betaSidebarTitleTranslateSince: startMs, betaThinkingEngine: 'free' }),
+      translator: {
+        async translate({ text }) {
+          // Simulate annotations.title arriving while translating provisional state.summary
+          if (text === 'Failed to Push') {
+            store.get('race-summary-to-title').annotations.title = 'Git Push Upstream Branch Mismatch';
+          }
+          return { ok: true, text: `译:${text}` };
+        }
+      },
+      env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:42000', ANTIGRAVITY_CSRF_TOKEN: 'tok-v1' },
+      dataDir: dir,
+      pollIntervalMs: 0,
+      now: () => startMs + 10_000,
+      fetcher: async (url, init) => {
+        const method = String(url).split('/').pop();
+        const body = JSON.parse(init?.body || '{}');
+        if (method === 'ListConversations') return { ok: true, status: 200, async json() { return { conversations: [...store.values()] }; } };
+        if (method === 'GetConversation') return { ok: true, status: 200, async json() { return store.get(body.conversationId); } };
+        if (method === 'UpdateConversation') {
+          updates.push([body.conversationId, body.annotations.title]);
+          store.get(body.conversationId).annotations.title = body.annotations.title;
+          return { ok: true, status: 200, async json() { return store.get(body.conversationId); } };
+        }
+        throw new Error(`Unexpected ${method}`);
+      }
+    });
+
+    // Poll 1: heals legacy-missed-en, upgrades legacy-final-zh to non-provisional v2, and sees race-summary-to-title transition
+    const poll1 = await renamer.pollOnce();
+    assert.equal(poll1.renamed, 1);
+    assert.deepEqual(updates, [['legacy-missed-en', '译:Selective Git Commit Control']]);
+
+    // Poll 2: translates the newly landed annotations.title on race-summary-to-title instead of permanently locking it
+    const poll2 = await renamer.pollOnce();
+    assert.equal(poll2.renamed, 1);
+    assert.deepEqual(updates, [
+      ['legacy-missed-en', '译:Selective Git Commit Control'],
+      ['race-summary-to-title', '译:Git Push Upstream Branch Mismatch']
+    ]);
+
+    const saved = JSON.parse(readFileSync(statePath, 'utf8'));
+    assert.equal(saved.version, 2);
+    const savedFinalZh = saved.processed.find(item => item.id === 'legacy-final-zh');
+    assert.equal(savedFinalZh?.provisional, undefined);
+    renamer.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Issue #420: auto-translates new pinned and mid-flight pinned conversations while protecting historical pinned, concurrent manual renames, processed history, and manual retitle', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-title-420-'));
+  try {
+    const t0 = Date.parse('2026-12-07T08:00:00Z');
+    const createdIso = new Date(t0 + 5_000).toISOString();
+    const historicalIso = new Date(t0 - 60_000).toISOString();
+    const store = new Map([
+      ['pinned-old', { id: 'pinned-old', metadata: { createTime: historicalIso }, annotations: { title: 'Legacy Pinned Title', pinned: true } }],
+      ['pinned-explicit', { id: 'pinned-explicit', metadata: { createTime: createdIso }, annotations: { title: 'Auto Pinned Explicit Title', pinned: true } }],
+      ['pinned-summary', { id: 'pinned-summary', metadata: { createTime: createdIso }, annotations: { title: '', pinned: true }, state: { summary: 'Auto Pinned Summary Only' } }],
+      ['unpinned-new', { id: 'unpinned-new', metadata: { createTime: createdIso }, annotations: { title: 'Regular Unpinned Title', pinned: false } }],
+      ['midflight-pin', { id: 'midflight-pin', metadata: { createTime: createdIso }, annotations: { title: 'Pinned Mid Flight Title', pinned: false } }],
+      ['pinned-provisional', { id: 'pinned-provisional', metadata: { createTime: createdIso }, annotations: { title: '', pinned: true }, state: { summary: '帮我修复自动置顶翻译问题' } }]
+    ]);
+    const translatedInputs = [];
+    const updates = [];
+    const createRenamer = () => createConversationTitleAutoRenamer({
+      dataDir: dir,
+      env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:42000', ANTIGRAVITY_CSRF_TOKEN: 'tok-420' },
+      getSettings: () => ({ enabled: true, language: 'zh-CN', betaSidebarTitleTranslate: true, betaSidebarTitleTranslateSince: t0, betaThinkingEngine: 'free' }),
+      translator: {
+        async translate({ text }) {
+          translatedInputs.push(text);
+          if (text === 'Pinned Mid Flight Title') {
+            store.get('midflight-pin').annotations.pinned = true;
+          }
+          if (text === 'Before Manual Rename') {
+            store.get('pinned-renamed').annotations.title = '我的手动置顶标题';
+          }
+          return { ok: true, text: `译:${text}` };
+        }
+      },
+      fetcher: async (url, init) => {
+        const method = String(url).split('/').pop();
+        const body = JSON.parse(init?.body || '{}');
+        if (method === 'ListConversations') {
+          return { ok: true, status: 200, async json() { return { conversations: structuredClone([...store.values()]) }; } };
+        }
+        if (method === 'GetConversation') {
+          return { ok: true, status: 200, async json() { return { conversation: structuredClone(store.get(body.conversationId)) }; } };
+        }
+        if (method === 'UpdateConversation') {
+          updates.push([body.conversationId, body.annotations.title]);
+          Object.assign(store.get(body.conversationId).annotations, body.annotations);
+          return { ok: true, status: 200, async json() { return { ok: true }; } };
+        }
+        throw new Error(`Unexpected ${method}`);
+      },
+      pollIntervalMs: 0,
+      now: () => t0 + 10_000
+    });
+
+    const renamer = createRenamer();
+    const poll1 = await renamer.pollOnce();
+    assert.deepEqual(poll1, { ok: true, renamed: 4 });
+    assert.deepEqual(updates, [
+      ['pinned-explicit', '译:Auto Pinned Explicit Title'],
+      ['pinned-summary', '译:Auto Pinned Summary Only'],
+      ['unpinned-new', '译:Regular Unpinned Title'],
+      ['midflight-pin', '译:Pinned Mid Flight Title']
+    ]);
+    assert.equal(store.get('pinned-old').annotations.title, 'Legacy Pinned Title');
+    assert.equal(store.get('midflight-pin').annotations.pinned, true);
+    assert.equal(store.get('pinned-provisional').annotations.title, '');
+    assert.equal(translatedInputs.includes('Legacy Pinned Title'), false);
+
+    // Manually rename an already-processed pinned conversation, land explicit English title on the provisional pinned one,
+    // and add a new pinned conversation that gets renamed concurrently during translation.
+    store.get('pinned-explicit').annotations.title = 'Manually Restored English';
+    store.get('pinned-provisional').annotations.title = 'Fix Auto Pin Translation';
+    store.set('pinned-renamed', { id: 'pinned-renamed', metadata: { createTime: createdIso }, annotations: { title: 'Before Manual Rename', pinned: true } });
+
+    const poll2 = await renamer.pollOnce();
+    assert.deepEqual(poll2, { ok: true, renamed: 1 });
+    assert.equal(store.get('pinned-explicit').annotations.title, 'Manually Restored English');
+    assert.equal(store.get('pinned-provisional').annotations.title, '译:Fix Auto Pin Translation');
+    assert.equal(store.get('pinned-renamed').annotations.title, '我的手动置顶标题');
+    assert.equal(updates.length, 5);
+    renamer.stop();
+
+    // Reload against persisted title-translate-state.json: already-processed pinned conversations stay untouched.
+    const translatedCountBeforeReload = translatedInputs.length;
+    const reloaded = createRenamer();
+    assert.deepEqual(await reloaded.pollOnce(), { ok: true, renamed: 0 });
+    assert.equal(translatedInputs.length, translatedCountBeforeReload);
+    assert.equal(updates.length, 5);
+    reloaded.stop();
+
+    // Manual retitleConversation() keeps its pinned protection intact (including nested conversation.annotations).
+    let manualTranslateCalls = 0;
+    const manualFixture = titleRetitleFixture({
+      async translate() {
+        manualTranslateCalls += 1;
+        return { ok: true, text: '不应写入' };
+      }
+    });
+    manualFixture.target.annotations.pinned = true;
+    assert.deepEqual(await manualFixture.renamer.retitleConversation('target'), {
+      ok: true,
+      unchanged: true,
+      code: 'pinned',
+      title: '整理旧标题'
+    });
+    assert.equal(manualTranslateCalls, 0);
+    assert.deepEqual(manualFixture.updates, []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Issue #491: watcher ignores .db-shm, 0-byte .db-wal, historical .db files, and ListConversations scan bursts', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const dir = mkdtempSync(join(tmpdir(), 'agy-title-491-'));
+  try {
+    let curNow = Date.parse('2026-12-09T10:00:00Z');
+    const enabledSince = curNow;
+    // Create a historical subagent .db (older than enabledSince) and a 0-byte .db-wal on disk
+    const oldDb = join(dir, 'subagent-old.db');
+    writeFileSync(oldDb, 'sqlite-dummy');
+    const oldDate = new Date(enabledSince - 3600_000);
+    utimesSync(oldDb, oldDate, oldDate);
+    for (const filename of ['subagent-in-scan.db', 'subagent-tail.db']) {
+      const path = join(dir, filename);
+      writeFileSync(path, 'sqlite-dummy');
+      const recentDate = new Date(enabledSince - 1000);
+      utimesSync(path, recentDate, recentDate);
+    }
+    writeFileSync(join(dir, 'subagent-zero.db-wal'), '');
+
+    const store = new Map([['previously-ignored', {
+      id: 'previously-ignored',
+      metadata: { createTime: oldDate.toISOString() }
+    }]]);
+    const ignoredPb = join(dir, 'previously-ignored.pb');
+    writeFileSync(ignoredPb, 'conversation');
+    utimesSync(ignoredPb, oldDate, oldDate);
+    let listCalls = 0;
+    let watchCb = null;
+    const watcher = { closed: false, unref() {}, on() {}, close() { this.closed = true; } };
+    const tickMicro = async () => { for (let i = 0; i < 6; i++) await new Promise(r => setImmediate(r)); };
+
+    const renamer = createConversationTitleAutoRenamer({
+      getSettings: () => ({ enabled: true, language: 'zh-CN', betaSidebarTitleTranslate: true, betaSidebarTitleTranslateSince: enabledSince, betaThinkingEngine: 'free' }),
+      translator: { async translate({ text }) { return { ok: true, text: `译:${text}` }; } },
+      env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:42000', ANTIGRAVITY_CSRF_TOKEN: 'tok-491' },
+      dataDir: dir,
+      conversationsDir: dir,
+      watchDir: (_p, _opts, cb) => { watchCb = cb; return watcher; },
+      pollIntervalMs: 4000,
+      now: () => curNow,
+      fetcher: async (url) => {
+        const method = String(url).split('/').pop();
+        if (method === 'ListConversations') {
+          listCalls += 1;
+          // Simulate ListConversations opening historical subagent DBs during the scan
+          watchCb?.('rename', 'subagent-in-scan.db-shm');
+          watchCb?.('change', 'subagent-in-scan.db');
+          return { ok: true, status: 200, async json() { return { conversations: [...store.values()] }; } };
+        }
+        throw new Error(`Unexpected ${method}`);
+      }
+    });
+
+    renamer.sync();
+    await tickMicro();
+    assert.equal(listCalls, 1);
+
+    // Tail events arriving within post-ListConversations cooldown window (500ms after poll) must not re-trigger
+    curNow += 500;
+    watchCb('rename', 'subagent-tail.db-shm');
+    watchCb('change', 'subagent-tail.db');
+    curNow += 10_000;
+    t.mock.timers.tick(10_000);
+    await tickMicro();
+    assert.equal(listCalls, 1, 'ListConversations self-generated scan noise must not re-trigger polling');
+
+    // Even after cooldown expires, .db-shm, 0-byte .db-wal, and historical .db files must trigger zero RPCs
+    watchCb('rename', 'unlisted-subagent-123.db-shm');
+    watchCb('change', 'subagent-zero.db-wal');
+    watchCb('change', 'subagent-old.db');
+    watchCb('change', 'previously-ignored.pb');
+    curNow += 30_000;
+    t.mock.timers.tick(30_000);
+    await tickMicro();
+    assert.equal(listCalls, 1, '.db-shm, 0-byte .db-wal, and historical .db files must trigger zero RPCs');
+
+    // A later write to the same ignored DB must wake the renamer.
+    const newDate = new Date(curNow);
+    utimesSync(oldDb, newDate, newDate);
+    watchCb('change', 'subagent-old.db');
+    curNow += 2000;
+    t.mock.timers.tick(2000);
+    await tickMicro();
+    assert.equal(listCalls, 2, 'An ignored conversation with a newer mtime must be re-evaluated');
+
+    curNow += 5000;
+    t.mock.timers.tick(5000);
+    utimesSync(ignoredPb, new Date(curNow), new Date(curNow));
+    watchCb('change', 'previously-ignored.pb');
+    curNow += 2000;
+    t.mock.timers.tick(2000);
+    await tickMicro();
+    assert.equal(listCalls, 3, 'An ignored .pb file with a newer mtime must be re-evaluated');
+
+    renamer.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Issue #491: coalesces new conversation files seen during a scan and its cooldown', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const dir = mkdtempSync(join(tmpdir(), 'agy-title-deferred-'));
+  const { promise: firstList, resolve: finishFirstList } = Promise.withResolvers();
+  const emptyList = { ok: true, status: 200, async json() { return { conversations: [] }; } };
+  let curNow = Date.now();
+  let listCalls = 0;
+  let watchCb;
+  const renamer = createConversationTitleAutoRenamer({
+    getSettings: () => ({ enabled: true, language: 'zh-CN', betaSidebarTitleTranslate: true }),
+    env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:42000', ANTIGRAVITY_CSRF_TOKEN: 'tok-491' },
+    dataDir: dir,
+    conversationsDir: dir,
+    watchDir: (_path, _options, cb) => { watchCb = cb; return { close() {} }; },
+    now: () => curNow,
+    fetcher: async () => (++listCalls === 1 ? firstList : emptyList)
+  });
+  t.after(() => {
+    renamer.stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const addConversation = filename => {
+    writeFileSync(join(dir, filename), 'conversation');
+    watchCb('rename', filename);
+    watchCb('change', filename);
+  };
+  const advance = async ms => {
+    curNow += ms;
+    t.mock.timers.tick(ms);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+
+  renamer.sync();
+  addConversation('during-scan.pb');
+  await advance(5000);
+  assert.equal(listCalls, 1);
+  finishFirstList(emptyList);
+  await advance(0);
+  await advance(1499);
+  assert.equal(listCalls, 1);
+  await advance(1);
+  assert.equal(listCalls, 2);
+  addConversation('during-cooldown.pb');
+  addConversation('also-during-cooldown.pb');
+  await advance(1500);
+  assert.equal(listCalls, 3);
+  await advance(30_000);
+  assert.equal(listCalls, 3);
 });

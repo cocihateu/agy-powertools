@@ -134,6 +134,30 @@ test('membership style uses explicit native tier identity and never guesses Ultr
  assert.equal(subscriptionIdentity({id:'g1-ultra-20x-tier'}).label,'Google AI Ultra 20x');
  assert.equal(subscriptionIdentity({name:'Google AI Ultra',description:'20 TB storage'}).multiplier,null);
  assert.equal(subscriptionIdentity({name:'Google AI Ultra (20x)'}).multiplier,20);assert.equal(subscriptionIdentity({}).family,'unknown');
+ assert.deepEqual(
+  subscriptionIdentity({name:'Google AI Ultra',id:'g1-ultra-tier',upgradeSubscriptionText:'You are subscribed to the best Google AI plan.'}),
+  {family:'ultra',multiplier:20,style:'ultra20',label:'Google AI Ultra 20x',id:'g1-ultra-tier'}
+ );
+ assert.deepEqual(
+  subscriptionIdentity({name:'Google AI Ultra',id:'g1-ultra-tier',upgradeSubscriptionText:'You are subscribed to the best Google AI plan.',upgradeSubscriptionUri:'https://one.google.com/plans'}),
+  {family:'ultra',multiplier:20,style:'ultra20',label:'Google AI Ultra 20x',id:'g1-ultra-tier'}
+ );
+ assert.deepEqual(
+  subscriptionIdentity({name:'Google AI Ultra',id:'g1-ultra-tier',upgradeSubscriptionText:'You have the highest rate limits.'}),
+  {family:'ultra',multiplier:null,style:'ultra',label:'Google AI Ultra',id:'g1-ultra-tier'}
+ );
+ assert.deepEqual(
+  subscriptionIdentity({name:'Google AI Ultra',id:'g1-ultra-tier',upgradeSubscriptionText:'You can upgrade to a higher Google AI Ultra plan to receive the highest rate limits.',upgradeSubscriptionUri:'https://one.google.com/explore-plan/gemini-advanced'}),
+  {family:'ultra',multiplier:5,style:'ultra5',label:'Google AI Ultra 5x',id:'g1-ultra-tier'}
+ );
+ assert.deepEqual(
+  subscriptionIdentity({name:'Google AI Ultra',id:'g1-ultra-tier',upgradeSubscriptionText:'Upgrade now for the highest rate limits.'}),
+  {family:'ultra',multiplier:5,style:'ultra5',label:'Google AI Ultra 5x',id:'g1-ultra-tier'}
+ );
+ assert.deepEqual(
+  subscriptionIdentity({name:'Google AI Ultra',id:'g1-ultra-lite-tier'}),
+  {family:'ultra',multiplier:5,style:'ultra5',label:'Google AI Ultra 5x',id:'g1-ultra-lite-tier'}
+ );
 });
 
 test('empty custom dates do not start at the Unix epoch and reversed dates are inclusive',()=>{
@@ -378,6 +402,86 @@ test('weeklyQuota resolves exact native reset windows, per-pool cycle boundaries
   assert.equal(placeholderUnstarted.resetTimeMs, null);
 });
 
+test('weekly quota falls back to the offline quota snapshot for an inactive account missing from the accounts store', () => {
+  const day = 86_400_000;
+  const now = 20 * day;
+  const liveResetMs = now + 3 * day;
+  const liveAccount = {
+    groups: [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.9, resetTimeMs: liveResetMs }] }]
+  };
+  const bob = 'bob@example.com';
+  const bobObservedAt = now - 4 * 3600_000;
+  const bobResetMs = now + 2 * day;
+  const snapshots = {
+    [bob]: {
+      email: bob,
+      observedAt: bobObservedAt,
+      groups: [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.7, resetTimeMs: bobResetMs }] }],
+      buckets: []
+    }
+  };
+  const range = resolveWeeklyQuotaWindow({
+    account: liveAccount,
+    accounts: { activeId: 'a1', accounts: [] },
+    estimates: [{ bucketId: 'gemini-weekly', cycleStartMs: now - day, resetTimeMs: liveResetMs }],
+    quotaSamples: [{ bucketId: 'gemini-weekly', resetTimeMs: liveResetMs, lastAt: now - 5000 }],
+    quotaSnapshots: snapshots,
+    email: bob,
+    activeEmail: 'alice@example.com',
+    fetchedAtMs: now,
+    now
+  });
+  assert.equal(range.source, 'cached-snapshot');
+  assert.equal(range.status, 'active');
+  assert.equal(range.resetTimeMs, bobResetMs);
+  assert.equal(range.start, bobResetMs - 7 * day);
+
+  // Without a snapshot the inactive account still falls back instead of borrowing the live window.
+  const missing = resolveWeeklyQuotaWindow({
+    account: liveAccount,
+    accounts: { activeId: 'a1', accounts: [] },
+    quotaSnapshots: {},
+    email: 'charlie@example.com',
+    activeEmail: 'alice@example.com',
+    fetchedAtMs: now,
+    now
+  });
+  assert.equal(missing.source, 'fallback');
+  assert.equal(missing.status, 'fallback');
+  assert.equal(missing.resetTimeMs, null);
+
+  // The accounts store keeps priority over a stale snapshot for the same inactive account.
+  const fromStore = resolveWeeklyQuotaWindow({
+    account: liveAccount,
+    accounts: {
+      activeId: 'a1',
+      accounts: [{ id: 'a2', email: bob, syncedAtMs: now - 60_000, groups: [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.4, resetTimeMs: now + day }] }] }]
+    },
+    quotaSnapshots: snapshots,
+    email: bob,
+    activeEmail: 'alice@example.com',
+    fetchedAtMs: now,
+    now
+  });
+  assert.equal(fromStore.source, 'cached-account');
+  assert.equal(fromStore.resetTimeMs, now + day);
+
+  // The snapshot's own observation time seeds an untouched pool instead of the live fetchedAtMs.
+  const untouched = resolveWeeklyQuotaWindow({
+    account: liveAccount,
+    accounts: { activeId: 'a1', accounts: [] },
+    quotaSnapshots: {
+      [bob]: { email: bob, observedAt: bobObservedAt, groups: [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 1, resetTimeMs: null, description: '' }] }] }
+    },
+    email: bob,
+    activeEmail: 'alice@example.com',
+    fetchedAtMs: now,
+    now
+  });
+  assert.equal(untouched.status, 'unstarted');
+  assert.equal(untouched.start, bobObservedAt);
+});
+
 test('weekly quota can apply the active account window to requests from every account', () => {
   const day = 86_400_000;
   const now = 10 * day;
@@ -507,7 +611,7 @@ test('robustPeakTps filters short-stream inflation and isolated buffered spikes 
   ];
   assert.equal(robustPeakTps(shortOnly), 100);
 
-  // 6. summarizeRequests uses robustPeakTps and defensively normalizes stale buffered-tail rows in avgTps and peakTps
+  // 6. The dashboard uses the same sustained, filtered samples for both speeds.
   const staleTail = {
     model: 'Gemini 4 Neon (High)',
     timestampMs: 5000,
@@ -524,16 +628,16 @@ test('robustPeakTps filters short-stream inflation and isolated buffered spikes 
   };
   assert.equal(isBufferedTailFlush(1707, 865, 18492), true);
   assert.equal(resolveRequestSpeed({ outputTokens: 1707, ttftMs: 17627, streamingMs: 865 }).tps, 92.3);
-  const summary = summarizeRequests([
+  const rows = [
     ...neonRows.map((r, idx) => ({ ...r, model: 'Gemini 4 Neon (High)', timestampMs: 1000 + idx * 100, inputTokens: 100, status: 'success' })),
     staleTail
-  ], { start: 0, end: 10000 });
+  ];
+  const summary = summarizeRequests(rows, { start: 0, end: 10000 });
   const neon = summary.models.find(m => m.id === 'gemini-4-neon');
-  assert.equal(neon.peakTps, 165);
-  // The stale buffered tail counts as whole-request timing and is excluded when genuine streams exist.
-  const expectedOut = neonRows.reduce((s, r) => s + r.outputTokens, 0);
-  const expectedDur = neonRows.reduce((s, r) => s + r.tpsDurationMs, 0);
-  assert.ok(Math.abs(neon.avgTps - expectedOut * 1000 / expectedDur) < 1e-9);
+  for (const stats of [neon, summarizeDevices(rows)[0]]) {
+    assert.equal(stats.peakTps, 165);
+    assert.equal(stats.avgTps, 140);
+  }
   const fallback = summarizeRequests([staleTail], { start: 0, end: 10000 });
   assert.equal(fallback.models[0].avgTps, 1707 * 1000 / 18492);
 });
