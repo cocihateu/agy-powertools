@@ -2164,12 +2164,18 @@ test('runUpdateJob applies the plan envProxy through a real CONNECT proxy while 
 
 function minimalUpdateBundle(version) {
   const files = [
-    ['package.json', { name: 'agy-powertools', version }],
-    ['plugin.json', { name: 'agy-powertools', version }],
-    ['hooks.json', {}],
-    ['sidecars/inspector/sidecar.json', { env: { AGY_POWERTOOLS_VERSION: version } }]
+    ['package.json', JSON.stringify({ name: 'agy-powertools', version })],
+    ['plugin.json', JSON.stringify({ name: 'agy-powertools', version })],
+    ['project.json', JSON.stringify({ githubUrl: 'https://github.com/cocihateu/agy-powertools' })],
+    ['api/compatibility.json', JSON.stringify({ nativeProviderApi: 1, desktopHostApi: 1, updateApi: 1, releaseRepository: 'cocihateu/agy-powertools' })],
+    ['api/native-providers.mjs', 'export {};'],
+    ['api/desktop-host.mjs', 'export {};'],
+    ['api/network.mjs', 'export {};'],
+    ['api/host-update.cjs', 'module.exports = {};'],
+    ['hooks.json', JSON.stringify({})],
+    ['sidecars/inspector/sidecar.json', JSON.stringify({ env: { AGY_POWERTOOLS_VERSION: version } })]
   ].map(([path, value]) => {
-    const bytes = Buffer.from(JSON.stringify(value));
+    const bytes = Buffer.from(value);
     return { path, data: bytes.toString('base64'), sha256: sha256(bytes) };
   });
   return gzipSync(Buffer.from(JSON.stringify({ format: 1, id: 'agy-powertools', version, files })));

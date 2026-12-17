@@ -23,7 +23,7 @@ function copySourceTree(t) {
 }
 
 function readHeaderVersion(file) {
-  const header = fs.readFileSync(file, 'utf8').split(/\r?\n/, 5).join('\n');
+  const header = fs.readFileSync(file, 'utf8').split(/\r?\n/, 25).join('\n');
   return header.match(/^[ \t]*const version[ \t]*=[ \t]*'([^']+)';[ \t]*$/m)?.[1] || '';
 }
 
@@ -269,7 +269,7 @@ test('nativeTagPrefix preserves upstream beta namespace and matches release CLI'
 
 test('manual fork update guard disables automation without clobbering beta channel', () => {
   const source = fs.readFileSync(path.join(repoRoot, 'lib/native-ui.js'), 'utf8');
-  const guard = source.match(/const applyOptions=\(\)=>\{(if\(globalThis\.__agyProject\?\.manualUpdatesOnly\)\{[^}]*\})/);
+  const guard = source.match(/const applyOptions=\([^)]*\)=>\{(if\(globalThis\.__agyProject\?\.manualUpdatesOnly\)\{[^}]*\})/);
   assert.ok(guard, 'applyOptions retains manual update guard');
   for (const channel of ['beta', 'stable']) {
     const options = { autoCheckUpdates: true, autoInstallUpdates: true, updateChannel: channel };

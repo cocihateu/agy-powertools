@@ -518,6 +518,8 @@ function createFakeCdpWsServer(t, { target, evalHandler }) {
       'Connection: Upgrade\r\n' +
       `Sec-WebSocket-Accept: ${accept}\r\n\r\n`
     );
+    let objSeq = 0;
+    const objects = new Map();
     let buffer = Buffer.alloc(0);
     socket.on('data', chunk => {
       buffer = Buffer.concat([buffer, chunk]);
@@ -547,7 +549,22 @@ function createFakeCdpWsServer(t, { target, evalHandler }) {
         let result = {};
         if (msg.method === 'Page.getFrameTree') result = { frameTree: { frame: { id: 'main-frame' } } };
         else if (msg.method === 'Page.addScriptToEvaluateOnNewDocument') result = { identifier: 'script-1' };
-        else if (msg.method === 'Runtime.evaluate') result = evalHandler(String(msg.params?.expression || ''));
+        else if (msg.method === 'Runtime.evaluate') {
+          result = evalHandler(String(msg.params?.expression || ''));
+          if (msg.params?.returnByValue === false && result?.result && Object.hasOwn(result.result, 'value')) {
+            const objectId = `obj-${++objSeq}`;
+            objects.set(objectId, result.result.value);
+            result = { result: { objectId } };
+          }
+        } else if (msg.method === 'Runtime.callFunctionOn') {
+          const targetObj = objects.get(msg.params?.objectId);
+          const fn = new Function(`return (${msg.params?.functionDeclaration})`)();
+          const args = Array.isArray(msg.params?.arguments) ? msg.params.arguments.map(a => a.value) : [];
+          result = { result: { value: fn.apply(targetObj, args) } };
+        } else if (msg.method === 'Runtime.releaseObject') {
+          objects.delete(msg.params?.objectId);
+          result = {};
+        }
         sendWsText(socket, { id: msg.id, result });
       }
     });
@@ -713,7 +730,7 @@ test('startDesktopHost isolates native-components declaration cache inside host 
       if (expr.includes('const isHub=')) {
         return { result: { value: { isHub: true, ua: 'Antigravity/2.38.0' } } };
       }
-      if (expr.includes("fetch('/main.js'")) {
+      if (expr.includes('/main.js')) {
         return { result: { value: { status: 200, source: 'var HostIsolatedName = 1;', headers: { etag: '"iso-1"' } } } };
       }
       return { result: { value: false } };

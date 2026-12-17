@@ -8,13 +8,13 @@ const HEADER_VERSION_RE = /^([ \t]*const version[ \t]*=[ \t]*')([^']+)(';[ \t]*\
 function prepareRuntimeStamp(file, nextVersion, allowedVersions) {
   const text = fs.readFileSync(file, 'utf8');
   const lines = text.split('\n');
-  const header = lines.slice(0, 5).join('\n');
+  const header = lines.slice(0, 25).join('\n');
   const matches = [...header.matchAll(HEADER_VERSION_RE)];
   if (matches.length !== 1) throw Error(`Expected 1 version header in ${path.basename(file)}, found ${matches.length}`);
   const match = matches[0];
   if (!allowedVersions.has(match[2])) throw Error(`Unexpected version in ${path.basename(file)}: ${match[2]}`);
   const stampedHeader = header.slice(0, match.index) + `${match[1]}${nextVersion}${match[3]}` + header.slice(match.index + match[0].length);
-  const rest = lines.slice(5);
+  const rest = lines.slice(25);
   return { file, content: rest.length ? `${stampedHeader}\n${rest.join('\n')}` : stampedHeader };
 }
 
