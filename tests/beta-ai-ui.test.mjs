@@ -5106,3 +5106,81 @@ test('direct inline translation lookup/request API shares cache, dedupes, suppre
   assert.ok(notifications.length > beforeOff);
   assert.equal(controller.lookupInlineTranslation('Commit and push progress fix'), '');
 });
+
+test('direct inline translation preserves shared direct entries on DOM teardown, purges stale config/conv entries, and expires failures after 30s', async () => {
+  const harness = createHarness({
+    enabled: true,
+    language: 'zh-CN',
+    betaActivityTranslate: true,
+    betaThinkingTranslate: false
+  }, { useFakeIO: true, useFakeTimers: true, initialNow: 100000 });
+  const { h, document, api, env, requests, timers, flushMicrotasks, setOptions, setConvId, ioInstances, advanceNow } = harness;
+
+  const view = h('div', { 'data-testid': 'conversation-view' });
+  document.body.appendChild(view);
+
+  harness.setRequestHandler((method, params) => {
+    if (method !== 'beta.translateBatch') return { ok: true };
+    return {
+      ok: true,
+      results: (params.texts || []).map(text => {
+        if (text === 'Temporary fail step') return { ok: false, text };
+        return { text: `[${params.targetLang}] ${text}` };
+      })
+    };
+  });
+
+  const controller = api.mountBetaAi(env);
+  const notifications = [];
+  const unsub = controller.subscribeInlineTranslations(() => notifications.push(controller.inlineTranslationRevision()));
+
+  // 1. Shared direct entry survives left-side DOM teardown before debounce flush
+  const stepSpan = h('span', { title: 'Shared overview step' }, 'Shared overview step');
+  const stepItem = h('div', { 'data-testid': 'step-plan-item' }, stepSpan);
+  const stepPlan = h('div', { 'data-testid': 'step-plan' }, stepItem);
+  view.appendChild(stepPlan);
+  controller.sync();
+  ioInstances[0].trigger(stepSpan, true);
+  controller.requestInlineTranslations(['Shared overview step']);
+  // Remove left DOM item before 48ms debounce fires
+  stepPlan.removeChild(stepItem);
+  controller.sync();
+  timers.advance(60);
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.translateBatch').length, 1);
+  assert.equal(controller.lookupInlineTranslation('Shared overview step'), '[zh-CN] Shared overview step');
+
+  // 2. Switching translation config before flush purges stale-config direct entry and notifies subscribers
+  controller.requestInlineTranslations(['Stale target item']);
+  const revBeforeCfg = notifications.length;
+  setOptions({ betaTranslateTargetLang: 'ja' });
+  controller.sync();
+  assert.ok(notifications.length > revBeforeCfg);
+  timers.advance(60);
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.translateBatch').length, 1, 'stale zh-CN request must not be sent after switching to ja');
+
+  // 3. Switching conversation purges stale-conversation direct-only entry before flush
+  controller.requestInlineTranslations(['Old conv step']);
+  setConvId('conv-2');
+  controller.sync();
+  timers.advance(60);
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.translateBatch').length, 1, 'stale conv-1 direct request must not be sent after switching to conv-2');
+
+  // 4. Failed direct translation expires after 30s cooldown so overview can retry automatically later
+  controller.requestInlineTranslations(['Temporary fail step']);
+  timers.advance(60);
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.translateBatch').length, 2);
+  assert.equal(controller.lookupInlineTranslation('Temporary fail step'), '');
+
+  advanceNow(29000);
+  assert.equal(controller.lookupInlineTranslation('Temporary fail step'), '');
+
+  advanceNow(1000);
+  assert.equal(controller.lookupInlineTranslation('Temporary fail step'), null, 'failed direct item must become retryable after 30s cooldown');
+
+  unsub();
+  controller.dispose();
+});

@@ -934,4 +934,60 @@ test('Progress translates task titles, focus, tool details and expanded trail vi
   assert.equal(offLabel.props['data-pt-tip'], 'Commit and push both merged forks');
   assert.equal(collectText(findById(offTree, 'agy-progress-phase')), '正在执行：Run command');
   assert.equal(requested.length, 0);
+
+  // 5. Switching betaAiProvider or betaAiTranslateEffort with same model re-triggers requestActivityTranslations
+  requested.length = 0;
+  let aiProvider = 'provider-a';
+  let aiEffort = 'low';
+  let providerEffects = [];
+  let providerIdx = 0;
+  const providerStates = [];
+  const providerReact = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+    useState: init => {
+      const i = providerIdx++;
+      if (!(i in providerStates)) providerStates[i] = typeof init === 'function' ? init() : init;
+      return [providerStates[i], next => { providerStates[i] = typeof next === 'function' ? next(providerStates[i]) : next; }];
+    },
+    useEffect: fn => { providerEffects.push(fn); },
+    useSyncExternalStore: (_, snapshot) => snapshot()
+  };
+  let lastEffectDeps = null;
+  const trackedReact = {
+    ...providerReact,
+    useEffect: (fn, deps) => {
+      if (Array.isArray(deps) && deps.length === 4) {
+        const changed = !lastEffectDeps || deps.some((d, i) => !Object.is(d, lastEffectDeps[i]));
+        lastEffectDeps = deps;
+        if (changed) providerEffects.push(fn);
+      }
+    }
+  };
+  const trackedCtx = vm.createContext({ React: trackedReact, dq: 'icon', setInterval: () => 0, clearInterval: () => {}, document: { createElement: () => ({ dataset: {}, remove() {} }), head: { append() {} } } });
+  vm.runInContext(readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8'), trackedCtx);
+  const providerPanels = trackedCtx.__agyPanels({
+    t: v => v,
+    options: () => ({ progress: true, language: 'zh-CN', betaActivityTranslate: true, betaThinkingEngine: 'ai', betaAiProvider: aiProvider, betaAiTranslateModel: 'shared-model', betaAiTranslateEffort: aiEffort }),
+    state: () => ({ conversationId: 'conv-tr', progress: { status: 'running', phase: 'thinking', tasks: [{ title: 'Provider switch task', status: 'running' }] } }),
+    subscribe: () => () => {},
+    revision: () => 0,
+    subscribeActivityTranslations: () => () => {},
+    activityTranslationRevision: () => 0,
+    isActivityTranslationReady: () => true,
+    lookupActivityTranslation: () => null,
+    requestActivityTranslations: texts => { requested.push(...texts); }
+  });
+  providerEffects = []; providerIdx = 0; providerPanels.Progress();
+  for (const fn of providerEffects) fn();
+  assert.deepEqual(requested, ['Provider switch task']);
+  requested.length = 0;
+  aiProvider = 'provider-b';
+  providerEffects = []; providerIdx = 0; providerPanels.Progress();
+  for (const fn of providerEffects) fn();
+  assert.deepEqual(requested, ['Provider switch task']);
+  requested.length = 0;
+  aiEffort = 'high';
+  providerEffects = []; providerIdx = 0; providerPanels.Progress();
+  for (const fn of providerEffects) fn();
+  assert.deepEqual(requested, ['Provider switch task']);
 });
