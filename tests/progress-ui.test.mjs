@@ -364,6 +364,43 @@ test('ProgressOrb maps live phases cleanly without outer SVG ring, while dot-mat
   assert.equal(pausedIcons[2].props.name, 'circle');
   assert.equal(pausedIcons[2].props.style?.color, 'var(--muted-foreground)');
 
+  // Carry-over unfinished steps from a prior turn stay paused even while the new turn is running
+  idx = 0;
+  const priorCarryTasks = [
+    { title: 'Done 1', status: 'complete' },
+    { title: 'Prior paused step', status: 'running' },
+    { title: 'Pending step', status: 'pending' }
+  ];
+  const priorCarryTree = renderCustom({
+    status: 'running',
+    phase: 'tool',
+    phaseDetail: 'run_command',
+    tasksFromPriorTurn: true,
+    tasks: priorCarryTasks
+  });
+  const priorCarryRows = findAll(priorCarryTree, n => n.props?.className === 'pt-task');
+  assert.equal(priorCarryRows[1].props['data-paused'], 'true');
+  const priorCarryIcons = priorCarryRows.map(r => findAll(r, n => n.type === 'icon')[0]);
+  assert.equal(priorCarryIcons[1].props.name, 'pause');
+  assert.equal(priorCarryIcons[1].props.className, undefined);
+  assert.equal(priorCarryIcons[1].props.style?.color, 'var(--muted-foreground)');
+  assert.equal(collectText(findByTestId(priorCarryTree, 'agy-progress-phase')), '正在执行：run_command');
+
+  // Once replaced by current-turn update_steps, the active step spins again
+  idx = 0;
+  const currentTurnTree = renderCustom({
+    status: 'running',
+    phase: 'tool',
+    phaseDetail: 'run_command',
+    tasksFromPriorTurn: false,
+    tasks: priorCarryTasks
+  });
+  const currentTurnRows = findAll(currentTurnTree, n => n.props?.className === 'pt-task');
+  assert.equal(currentTurnRows[1].props['data-paused'], undefined);
+  const currentTurnIcons = currentTurnRows.map(r => findAll(r, n => n.type === 'icon')[0]);
+  assert.equal(currentTurnIcons[1].props.name, 'progress_activity');
+  assert.equal(currentTurnIcons[1].props.className, 'animate-spin');
+
   idx = 0;
   const fullTree = renderCustom({ status: 'complete', tasks: [{ title: 'All done', status: 'complete' }] });
   const fullBar = findByTestId(fullTree, 'agy-progress-bar');

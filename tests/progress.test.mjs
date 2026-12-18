@@ -265,6 +265,7 @@ test('Issue #139: parseUpdateSteps parses JSON-string and Array payloads, maps a
     assert.equal(pArray.total,2);
     assert.equal(pArray.percent,50);
     assert.equal(pArray.stale,false);
+    assert.equal(pArray.tasksFromPriorTurn,false);
     assert.deepEqual(pArray.tasks,[
       {title:'Step one',status:'complete'},
       {title:'Step two',status:'running'}
@@ -292,6 +293,7 @@ test('Issue #139: parseUpdateSteps parses JSON-string and Array payloads, maps a
     const pCarryOver=readProgress(dir,'conv-carry',[turn3],arraySteps,9000);
     assert.equal(pCarryOver.source,'update_steps');
     assert.equal(pCarryOver.stale,false);
+    assert.equal(pCarryOver.tasksFromPriorTurn,true);
     assert.equal(pCarryOver.total,2);
 
     // 4b. Previous-turn update_steps where all items are done/skipped -> stale: true (hides cleanly on new turn)
@@ -312,11 +314,19 @@ test('Issue #139: parseUpdateSteps parses JSON-string and Array payloads, maps a
     const pPriorDone=readProgress(dir,'conv-done',[turn3],doneSteps,9000);
     assert.equal(pPriorDone.source,'update_steps');
     assert.equal(pPriorDone.stale,true);
+    assert.equal(pPriorDone.tasksFromPriorTurn,true);
 
     // 4c. Same completed plan inside the CURRENT turn stays stale: false
     const pCurrentDone=readProgress(dir,'conv-done',[{stepIndexStart:14,status:'complete',startedAtMs:5500,completedAtMs:6500,toolCalls:[]}],doneSteps,9000);
     assert.equal(pCurrentDone.source,'update_steps');
     assert.equal(pCurrentDone.stale,false);
+    assert.equal(pCurrentDone.tasksFromPriorTurn,false);
+
+    // 4d. Sub-second truncation: same-turn update_steps created_at truncated below latest.startedAtMs must not be treated as prior turn
+    const pSubSecond=readProgress(dir,'conv-subsec',[{stepIndexStart:10,status:'running',startedAtMs:5000.65,toolCalls:[]}],arraySteps,6000);
+    assert.equal(pSubSecond.source,'update_steps');
+    assert.equal(pSubSecond.stale,false);
+    assert.equal(pSubSecond.tasksFromPriorTurn,false);
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
 
