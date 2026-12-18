@@ -192,7 +192,11 @@ if (isDirectRun && process.env.AGY_POWERTOOLS_HOST_MODE === 'lab-api-v1') {
     home: paths.home,
     onStatus: message => console.log(`[${new Date().toISOString()}] ${message}`),
     onCompatibilityError(info) {
-      void compatRecovery.report(info).catch(() => {});
+      void compatRecovery.report(info).then(res => {
+        if (res && res.action && res.action !== 'skip') {
+          void stop.syncCompatNotice?.().catch(() => {});
+        }
+      }, () => {});
     },
     onCompatibilityRecovered() {
       compatRecovery.reset();
@@ -288,6 +292,9 @@ if (isDirectRun && process.env.AGY_POWERTOOLS_HOST_MODE === 'lab-api-v1') {
       if (!next.enabled || !next.localHtmlPreview) localHtmlPreview.clear();
       stop.syncTranslationSettings(prev, next, nextPatch);
       if ((prev.officePreview && !next.officePreview) || (prev.enabled && !next.enabled)) stop.disposeOfficePreview?.();
+      if (prev.enabled !== next.enabled || prev.language !== next.language || prev.updateChannel !== next.updateChannel) {
+        void stop.syncCompatNotice?.().catch(() => {});
+      }
       if (next.currency && next.currency !== 'USD') void fxStore.refresh({ currency: next.currency }).catch(() => {});
       return next;
     },

@@ -7860,6 +7860,86 @@ test('Issue #208 CLI source badges/filters/search & includeCliUsage toggle and h
   }
 });
 
+test('Settings UI gates intent prediction and prompt enhancement context controls on their parent toggles', () => {
+  const changes = [];
+  const ui = createPanelHarness(
+    null,
+    {
+      enabled: true,
+      language: 'zh-CN',
+      betaComposerPredict: false,
+      betaPredictContextTurns: 6,
+      betaPredictContextMaxChars: 16000,
+      betaPredictIncludeCode: true,
+      betaPredictIncludeTools: false,
+      betaPromptEnhance: false,
+      betaPromptEnhanceContext: true,
+      betaPromptEnhanceHistory: false,
+      betaPromptEnhanceHistoryTurns: 6,
+      betaPromptEnhanceHistoryMaxChars: 16000,
+      betaPromptEnhanceIncludeCode: true
+    },
+    { onChange: patch => changes.push(patch) }
+  );
+
+  let tree = ui.renderSettings();
+  ui.find(tree, 'agy-settings-cat-beta').props.onClick();
+  tree = ui.renderSettings();
+
+  // Intent prediction context panel hidden when betaComposerPredict is OFF
+  assert.equal(ui.find(tree, 'agy-setting-row-betaComposerPredictOptions'), null);
+  ui.find(tree, 'agy-setting-betaComposerPredict').props.onCheckedChange(true);
+  tree = ui.renderSettings();
+  assert.ok(ui.find(tree, 'agy-setting-row-betaComposerPredictOptions'));
+  for (const key of ['betaPredictContextTurns', 'betaPredictContextMaxChars', 'betaPredictIncludeCode', 'betaPredictIncludeTools']) {
+    assert.ok(ui.find(tree, `agy-setting-row-${key}`), `expected ${key} row when prediction is ON`);
+  }
+  assert.equal(ui.find(tree, 'agy-setting-betaPredictIncludeTools').props.checked, false);
+  ui.find(tree, 'agy-setting-betaPredictContextTurns-10').props.onClick();
+  assert.deepEqual({ ...changes.at(-1) }, { betaPredictContextTurns: 10 });
+  ui.find(tree, 'agy-setting-betaPredictIncludeTools').props.onCheckedChange(true);
+  assert.deepEqual({ ...changes.at(-1) }, { betaPredictIncludeTools: true });
+
+  // Prompt enhancement history sub-controls appear only when Enhance && Context && History are all ON
+  const enhRows = [
+    'agy-setting-row-betaPromptEnhanceHistoryTurns',
+    'agy-setting-row-betaPromptEnhanceHistoryMaxChars',
+    'agy-setting-row-betaPromptEnhanceIncludeCode'
+  ];
+  const expectEnhRows = visible => {
+    for (const id of enhRows) assert.equal(Boolean(ui.find(tree, id)), visible, `${id} visible=${visible}`);
+  };
+  expectEnhRows(false);
+
+  ui.find(tree, 'agy-setting-betaPromptEnhance').props.onCheckedChange(true);
+  tree = ui.renderSettings();
+  expectEnhRows(false);
+
+  ui.find(tree, 'agy-setting-betaPromptEnhanceHistory').props.onCheckedChange(true);
+  tree = ui.renderSettings();
+  expectEnhRows(true);
+
+  ui.find(tree, 'agy-setting-betaPromptEnhanceContext').props.onCheckedChange(false);
+  tree = ui.renderSettings();
+  expectEnhRows(false);
+
+  // Partial options object falls back to default-true for code toggles and default-false for tool activity
+  const partialUi = createPanelHarness(null, {
+    enabled: true,
+    language: 'en',
+    betaComposerPredict: true,
+    betaPromptEnhance: true,
+    betaPromptEnhanceHistory: true
+  });
+  let partialTree = partialUi.renderSettings();
+  partialUi.find(partialTree, 'agy-settings-cat-beta').props.onClick();
+  partialTree = partialUi.renderSettings();
+  assert.equal(partialUi.find(partialTree, 'agy-setting-betaPredictIncludeCode').props.checked, true);
+  assert.equal(partialUi.find(partialTree, 'agy-setting-betaPredictIncludeTools').props.checked, false);
+  assert.equal(partialUi.find(partialTree, 'agy-setting-betaPromptEnhanceContext').props.checked, true);
+  assert.equal(partialUi.find(partialTree, 'agy-setting-betaPromptEnhanceIncludeCode').props.checked, true);
+});
+
 test('a model setting opened directly through search loads the shared provider catalog', async () => {
   const effects = [];
   let catalogLoads = 0;
