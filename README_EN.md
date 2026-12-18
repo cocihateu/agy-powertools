@@ -8,7 +8,7 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.41%2B-0f172a" height="20" alt="Antigravity 2.33-2.41+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.42%2B-0f172a" height="20" alt="Antigravity 2.33-2.42+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
@@ -327,6 +327,29 @@ The extensions below are maintained and published independently by community aut
 
 ## Changelog
 
+### v2.21.0-beta.14
+
+**Features**
+- **sidebar** Show background external subagent status badges on sidebar chat rows, in the Running group, and on hover preview cards while workers are running or waiting for a reply (#627, PR #746)
+- **sidebar** Add an opt-in setting (off by default) to hide the "This computer" label suffix on local projects and chats in the left sidebar to reclaim title width (PR #755)
+- **quota** Add a standalone read-only sidebar quota panel (no multi-account switching required), unlock empty custom model pickers, and add one-click local AI provider detection (PR #738)
+- **webdav** Add cross-device usage archive and quota cycle sync over WebDAV, scheduled startup or daily auto-sync, snapshot retention limits, and inline two-step delete confirmation (PR #719)
+- **subagents** Extend companion subagent adapters with opt-in live steering, two-way questions, external session cleanup, and Overview quota pills; coalesce streamed thinking chunks and group consecutive thinking and tool calls into collapsible workgroups in the drawer (PR #718, PR #742, PR #749)
+- **ai** Improve intent prediction with multi-candidate quality filtering and refresh deduplication to reduce redundant requests (PR #745)
+- **i18n** Localize new Antigravity 2.42.0 native UI strings and command review prompt controls across all 13 languages (#739, #748, PR #750)
+- **plugins** Add Auto Skill (pitfall capture and progressive Skill management) to the community companion extension directory and replace retired Pi with Agent Direct (PR #727, PR #744)
+
+**Bug Fixes**
+- **linux** Support Antigravity 2.42.0 renaming the Linux binary and desktop entry to `antigravity-app` so launcher detection and recovery keep working (#747, PR #754)
+- **pricing** Support the updated Google AI Studio official pricing table layout so price refresh works again (#715, PR #717)
+- **ssh** Avoid attaching desktop UI debugging in SSH remote mode and prevent install-lock contention from falsely reporting an update in progress when saving settings (PR #753)
+- **subagents** Fix external subagent hangs and stale results across spawn errors, batch wakeup races, superseded cached runs, oversized output lines, and stale worktree locks (#721, #722, #723, #726, PR #729, PR #731, PR #732, PR #733, PR #756)
+- **ai** Raise the prompt enhancer output token limit and reject truncated streaming replies so incomplete text never pollutes the translation cache (#725, PR #720, PR #735)
+- **proxy** Keep proxy error handling active after secure handshakes, recheck cancellation, and validate SOCKS5 auth lengths to prevent crashes on abrupt disconnects (#724, PR #734)
+- **preview** Fix Office document preview failing when quoted document attributes contain unescaped `>` characters (PR #730)
+- **wsl** Fix WSL drive mount parsing misreading drive roots when no option delimiter follows (PR #737)
+- **update** Fix version comparisons treating invalid version strings as valid ordering matches (PR #736)
+
 ### v2.21.0-beta.13
 
 **Features**
@@ -368,6 +391,9 @@ The extensions below are maintained and published independently by community aut
 - **perf** Reuse unchanged usage dashboard results across cache expiry instead of rebuilding downstream panel and sync caches (#679)
 - **perf** Release detached timing labels, narrow prompt menu and auto-collapse scans, and extract recent turns in reverse for intent prediction (#678)
 
+<details>
+<summary>v2.21.0-beta.11 / v2.20.0</summary>
+
 ### v2.21.0-beta.11
 
 **Features**
@@ -388,9 +414,6 @@ The extensions below are maintained and published independently by community aut
 - **ssh** Extend the timeout for SSH remote statistics refreshes and merge duplicate concurrent requests to reduce false remote errors (#636)
 - **macos** Stop treating local macOS desktop windows as SSH remote sessions when terminal SSH environment variables are inherited (PR #663)
 - **i18n** Refine Chinese and English interface labels to clarify worktree and conversation actions, and fix missing translation fallbacks and plural forms (PR #641, PR #642)
-
-<details>
-<summary>v2.21.0-beta.10 / v2.20.0</summary>
 
 ### v2.21.0-beta.10
 

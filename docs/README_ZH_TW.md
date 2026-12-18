@@ -8,7 +8,7 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.41%2B-0f172a" height="20" alt="Antigravity 2.33-2.41+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.42%2B-0f172a" height="20" alt="Antigravity 2.33-2.42+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
@@ -327,6 +327,29 @@ sh ./install.sh
 
 ## 更新日誌
 
+### v2.21.0-beta.14
+
+**新功能**
+- **sidebar** 外部子智能體在背景執行或等待回覆時，於左側對話列、頂部「進行中」分組與懸停卡片上顯示狀態標示 (#627, PR #746)
+- **sidebar** 新增隱藏左側邊欄中「This computer / 本機」標籤後綴的開關（預設關閉），為本機專案標題留出更多顯示寬度 (PR #755)
+- **quota** 新增可獨立開啟的側欄唯讀額度面板（無需開啟多帳號切換即可查看本機多帳號額度），同時解鎖空態模型選擇器並支援一鍵偵測本機 AI 介面 (PR #738)
+- **webdav** 支援透過 WebDAV 跨裝置歸檔同步用量統計與額度週期，新增啟動與每日自動同步、快照保留數量上限與列內二次確認清理 (PR #719)
+- **subagents** 伴生子智能體協定新增可選的執行中即時插話、雙向提問、外部對話清理與概覽額度顯示能力，並合併連續思考分片、將抽屜時間軸整理為折疊工作組檢視 (PR #718, PR #742, PR #749)
+- **ai** 意圖預測支援多候選品質篩選與觸發去重，減少背景重複請求並提升建議相關度 (PR #745)
+- **i18n** 補齊 Antigravity 2.42.0 新增原生介面文案與命令審查彈窗按鈕的 13 種語言翻譯 (#739, #748, PR #750)
+- **plugins** 社群伴生擴充目錄新增 Auto Skill（踩坑沉澱與漸進式 Skill 管理），並將已退役的 Pi 擴充替換為 Agent Direct (PR #727, PR #744)
+
+**問題修復**
+- **linux** 適配 Antigravity 2.42.0 在 Linux 上將執行檔與桌面入口更名為 `antigravity-app` 的變更，修復更新後無法識別並啟動的問題 (#747, PR #754)
+- **pricing** 適配 Google AI Studio 官方定價頁面新版表格結構，修復重新擷取價格提示格式變更的問題 (#715, PR #717)
+- **ssh** 修復 SSH 遠端模式誤連桌面端介面偵錯埠，以及儲存設定時因安裝鎖競爭反覆提示更新正在進行的問題 (PR #753)
+- **subagents** 修復外部子智能體在子處理程序啟動失敗、批次喚醒競態、新一輪任務取代舊快取、輸出過長緩衝以及工作樹殘留鎖場景下的卡死或資料陳舊問題 (#721, #722, #723, #726, PR #729, PR #731, PR #732, PR #733, PR #756)
+- **ai** 提高提示詞增強輸出上限並攔截截斷的串流回覆，避免不完整結果寫入翻譯快取 (#725, PR #720, PR #735)
+- **proxy** 補全代理安全連線交握後的錯誤監聽、取消檢查與 SOCKS5 驗證長度校驗，避免異常斷線導致崩潰 (#724, PR #734)
+- **preview** 修復 Office 文件預覽在文件屬性值中包含未跳脫 `>` 字元時解析失敗的問題 (PR #730)
+- **wsl** 修復 WSL 磁碟掛載路徑解析在磁碟機代號後缺少選項分隔符時的誤配問題 (PR #737)
+- **update** 修復版本號比較在遇到無效版本號時可能誤判新舊順序的問題 (PR #736)
+
 ### v2.21.0-beta.13
 
 **新功能**
@@ -368,6 +391,9 @@ sh ./install.sh
 - **perf** 用量統計快取到期但底層資料未變化時直接沿用原結果參照，避免下游面板與同步快取重複重建 (#679)
 - **perf** 清理回覆計時記錄中已卸載的頁面節點，縮小提示詞選單與自動折疊掃描範圍，並將意圖預測文字擷取改為倒序只讀最近兩輪 (#678)
 
+<details>
+<summary>v2.21.0-beta.11 / v2.20.0</summary>
+
 ### v2.21.0-beta.11
 
 **新功能**
@@ -388,9 +414,6 @@ sh ./install.sh
 - **ssh** 延長 SSH 遠端統計重新整理逾時並合併並發重複請求，減少慢速連線下的遠端錯誤提示 (#636)
 - **macos** 避免本機 macOS 桌面視窗因繼承終端機 SSH 環境變數而被誤判為 SSH 遠端連線 (PR #663)
 - **i18n** 優化中英文介面文案與操作區分說明，修復部分缺失翻譯回退與英文單複數顯示 (PR #641, PR #642)
-
-<details>
-<summary>v2.21.0-beta.10 / v2.20.0</summary>
 
 ### v2.21.0-beta.10
 

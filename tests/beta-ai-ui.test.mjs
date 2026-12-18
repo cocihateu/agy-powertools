@@ -5124,7 +5124,7 @@ test('direct inline translation preserves shared direct entries on DOM teardown,
     return {
       ok: true,
       results: (params.texts || []).map(text => {
-        if (text === 'Temporary fail step') return { ok: false, text };
+        if (text.includes('fail')) return { ok: false, text };
         return { text: `[${params.targetLang}] ${text}` };
       })
     };
@@ -5181,6 +5181,42 @@ test('direct inline translation preserves shared direct entries on DOM teardown,
   advanceNow(1000);
   assert.equal(controller.lookupInlineTranslation('Temporary fail step'), null, 'failed direct item must become retryable after 30s cooldown');
 
-  unsub();
+  // 5. Cooldown timer expiration automatically expires failed entry and notifies subscribers without polling lookup
+  controller.requestInlineTranslations(['Auto wakeup fail step']);
+  timers.advance(60);
+  await flushMicrotasks();
+  assert.equal(controller.lookupInlineTranslation('Auto wakeup fail step'), '');
+  const revBeforeWake = notifications.length;
+  advanceNow(30000);
+  timers.advance(30000);
+  assert.ok(notifications.length > revBeforeWake, '30s cooldown timer expiration should notify subscribers');
+  assert.equal(controller.lookupInlineTranslation('Auto wakeup fail step'), null, 'expired item must be retryable immediately after timer wakeup');
+
+  // 6. Upgrading an existing non-direct pending item marks it direct, and dispose() cancels pending cooldown timers cleanly
+  controller.requestInlineTranslations(['Dispose fail step']);
+  timers.advance(60);
+  await flushMicrotasks();
+  assert.ok(timers.pendingCount() >= 1, 'failed direct translation should arm cooldown timer');
+
+  const unobsSpan = h('span', { title: 'Upgrade existing pending' }, 'Upgrade existing pending');
+  const unobsItem = h('div', { 'data-testid': 'step-plan-item' }, unobsSpan);
+  view.appendChild(h('div', { 'data-testid': 'step-plan' }, unobsItem));
+  controller.sync();
+  ioInstances[0].trigger(unobsSpan, true);
+  controller.requestInlineTranslations(['Upgrade existing pending']);
+  stepPlan.remove();
+  controller.sync();
+  const reqBeforeUpgradeFlush = requests.filter(r => r.method === 'beta.translateBatch').length;
+  timers.advance(60);
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.translateBatch').length, reqBeforeUpgradeFlush + 1);
+  assert.equal(controller.lookupInlineTranslation('Upgrade existing pending'), '[ja] Upgrade existing pending');
+
+  controller.requestInlineTranslations(['Pending cooldown on dispose']);
+  timers.advance(60);
+  await flushMicrotasks();
+  assert.ok(timers.pendingCount() >= 1);
   controller.dispose();
+  assert.equal(timers.pendingCount(), 0, 'dispose must cancel pending cooldown/batch timers');
+  unsub();
 });

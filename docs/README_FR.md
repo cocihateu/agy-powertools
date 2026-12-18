@@ -8,7 +8,7 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="Licence MIT" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.41%2B-0f172a" height="20" alt="Antigravity 2.33-2.41+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.42%2B-0f172a" height="20" alt="Antigravity 2.33-2.42+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Plateforme" />
   </p>
@@ -327,6 +327,29 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 
 ## Historique des versions
 
+### v2.21.0-beta.14
+
+**Nouveautés**
+- **sidebar** Affichage des badges d'état des sous-agents externes en arrière-plan sur les discussions de la barre latérale, dans le groupe En cours et dans les cartes au survol (#627, PR #746)
+- **sidebar** Ajout d'une option (désactivée par défaut) pour masquer le suffixe « This computer » sur les projets et discussions locaux dans la barre latérale gauche (PR #755)
+- **quota** Ajout d'un panneau de quota en lecture seule dans la barre latérale sans activer le multi-compte, déblocage des sélecteurs de modèles vides et détection en un clic des fournisseurs IA locaux (PR #738)
+- **webdav** Synchronisation multi-appareils des archives d'utilisation et cycles de quota via WebDAV, synchronisation automatique au démarrage ou quotidienne, limite de rétention des instantanés et confirmation de suppression en ligne (PR #719)
+- **subagents** Extension optionnelle des adaptateurs compagnons avec guidage en direct, questions bidirectionnelles, nettoyage de sessions externes et pilules de quota dans l'Aperçu ; regroupement des pensées en flux et des appels d'outils dans des blocs repliables du tiroir (PR #718, PR #742, PR #749)
+- **ai** Amélioration de la prédiction d'intention avec filtrage multi-candidats et déduplication des actualisations (PR #745)
+- **i18n** Traduction en 13 langues des nouveaux textes d'Antigravity 2.42.0 et des boutons de revue de commandes (#739, #748, PR #750)
+- **plugins** Ajout de Auto Skill au répertoire communautaire et remplacement de Pi (retiré) par Agent Direct (PR #727, PR #744)
+
+**Corrections**
+- **linux** Prise en charge du renommage en `antigravity-app` sur Linux dans Antigravity 2.42.0 (#747, PR #754)
+- **pricing** Prise en charge du nouveau tableau officiel des tarifs Google AI Studio (#715, PR #717)
+- **ssh** Évite la connexion au débogage de bureau en mode SSH distant et les faux messages de mise à jour en cours lors de l'enregistrement des paramètres (PR #753)
+- **subagents** Correction des blocages et résultats obsolètes des sous-agents externes lors d'erreurs de lancement, de courses de réveil, de caches remplacés, de lignes trop longues et de verrous worktree périmés (#721, #722, #723, #726, PR #729, PR #731, PR #732, PR #733, PR #756)
+- **ai** Augmentation de la limite de sortie de l'amélioration de prompt et rejet des réponses en flux tronquées pour protéger le cache de traduction (#725, PR #720, PR #735)
+- **proxy** Maintien de la gestion des erreurs après la négociation sécurisée, revérification de l'annulation et validation de la longueur d'authentification SOCKS5 (#724, PR #734)
+- **preview** Correction de l'échec de l'aperçu Office lorsque des attributs contiennent un `>` non échappé (PR #730)
+- **wsl** Correction de l'analyse des points de montage WSL sans séparateur d'options après la racine du lecteur (PR #737)
+- **update** Correction des comparaisons de versions pour ne plus valider les chaînes invalides (PR #736)
+
 ### v2.21.0-beta.13
 
 **Nouveautés**
@@ -368,6 +391,9 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 - **perf** Réutiliser le résultat inchangé du tableau de bord après expiration du cache pour éviter de reconstruire inutilement les caches en aval (#679)
 - **perf** Libérer les étiquettes de durée détachées, cibler les analyses du menu de prompts et du repli automatique, et lire les derniers tours en ordre inverse pour la prédiction (#678)
 
+<details>
+<summary>v2.21.0-beta.11 / v2.20.0</summary>
+
 ### v2.21.0-beta.11
 
 **Nouveautés**
@@ -388,9 +414,6 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 - **ssh** Allonger le délai d'actualisation des statistiques SSH distantes et regrouper les requêtes simultanées identiques pour limiter les faux messages d'erreur (#636)
 - **macos** Éviter de considérer une fenêtre macOS locale comme une session SSH distante lorsque des variables SSH de terminal sont héritées (PR #663)
 - **i18n** Affiner les libellés chinois et anglais pour clarifier les actions de worktree et de conversation, et corriger les replis de traduction et formes plurielles (PR #641, PR #642)
-
-<details>
-<summary>v2.21.0-beta.10 / v2.20.0</summary>
 
 ### v2.21.0-beta.10
 

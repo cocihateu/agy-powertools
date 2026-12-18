@@ -8,7 +8,7 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.41%2B-0f172a" height="20" alt="Antigravity 2.33-2.41+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.42%2B-0f172a" height="20" alt="Antigravity 2.33-2.42+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
@@ -327,6 +327,29 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 
 ## Registro de alterações
 
+### v2.21.0-beta.14
+
+**Novidades**
+- **sidebar** Selos de status para subagentes externos em segundo plano ou aguardando resposta nas linhas da barra lateral, no grupo Em andamento e nos cartões ao passar o mouse (#627, PR #746)
+- **sidebar** Opção (desativada por padrão) para ocultar o sufixo "This computer" nos projetos e conversas locais da barra lateral esquerda (PR #755)
+- **quota** Painel lateral de cota somente leitura independente (sem ativar troca de contas), desbloqueio de seletores de modelo vazios e detecção em um clique de provedores de IA locais (PR #738)
+- **webdav** Sincronização de histórico de uso e ciclos de cota via WebDAV, sincronização automática ao iniciar ou diariamente, limite de retenção de snapshots e confirmação de exclusão em duas etapas (PR #719)
+- **subagents** Extensão opcional de adaptadores parceiros com direção ao vivo, perguntas bidirecionais, limpeza de sessões externas e pílulas de cota no Resumo; agrupamento de pensamentos contínuos e blocos recolhíveis na gaveta (PR #718, PR #742, PR #749)
+- **ai** Previsão de intenção com filtragem de múltiplos candidatos e deduplicação de atualizações (PR #745)
+- **i18n** Tradução em 13 idiomas dos novos textos do Antigravity 2.42.0 e dos controles de revisão de comandos (#739, #748, PR #750)
+- **plugins** Inclusão do Auto Skill no diretório comunitário e substituição do Pi descontinuado pelo Agent Direct (PR #727, PR #744)
+
+**Correções**
+- **linux** Suporte à renomeação do executável e atalho no Linux para `antigravity-app` no Antigravity 2.42.0 (#747, PR #754)
+- **pricing** Suporte ao novo formato de tabela oficial de preços do Google AI Studio (#715, PR #717)
+- **ssh** Evita anexar a depuração de desktop no modo SSH remoto e impede alertas falsos de atualização em andamento ao salvar configurações (PR #753)
+- **subagents** Correção de travamentos e resultados antigos em falhas de inicialização, corridas de despertar, caches substituídos, linhas muito longas e travas worktree obsoletas (#721, #722, #723, #726, PR #729, PR #731, PR #732, PR #733, PR #756)
+- **ai** Aumento do limite de saída do aprimorador de prompts e rejeição de respostas em fluxo truncadas para proteger o cache de tradução (#725, PR #720, PR #735)
+- **proxy** Mantém o tratamento de erros após o handshake seguro, reverifica cancelamentos e valida tamanhos de autenticação SOCKS5 (#724, PR #734)
+- **preview** Correção de falha na pré-visualização Office quando atributos contêm `>` sem escape (PR #730)
+- **wsl** Correção da leitura de montagens WSL quando não há delimitador após a raiz da unidade (PR #737)
+- **update** Correção da comparação de versões para não aceitar strings inválidas (PR #736)
+
 ### v2.21.0-beta.13
 
 **Novos recursos**
@@ -368,6 +391,9 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 - **perf** Reaproveita o resultado inalterado do painel de uso ao expirar o cache, evitando reconstruções em cascata (#679)
 - **perf** Libera rótulos de tempo desconectados, reduz o alcance das varreduras do menu de prompts e do recolhimento automático e lê os dois turnos mais recentes de trás para frente na previsão (#678)
 
+<details>
+<summary>v2.21.0-beta.11 / v2.20.0</summary>
+
 ### v2.21.0-beta.11
 
 **Novos recursos**
@@ -388,9 +414,6 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 - **ssh** Estende o tempo limite para atualizar estatísticas remotas via SSH e combina requisições simultâneas duplicadas para reduzir erros falsos (#636)
 - **macos** Evita tratar janelas locais do macOS como sessões SSH remotas quando variáveis SSH do terminal são herdadas (PR #663)
 - **i18n** Refina rótulos em chinês e inglês para diferenciar ações de worktree e conversa, e corrige traduções de reserva e formas no plural (PR #641, PR #642)
-
-<details>
-<summary>v2.21.0-beta.10 / v2.20.0</summary>
 
 ### v2.21.0-beta.10
 

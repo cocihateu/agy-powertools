@@ -8,7 +8,7 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.41%2B-0f172a" height="20" alt="Antigravity 2.33-2.41+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.42%2B-0f172a" height="20" alt="Antigravity 2.33-2.42+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
@@ -327,6 +327,29 @@ sh ./install.sh
 
 ## 변경 이력
 
+### v2.21.0-beta.14
+
+**새 기능**
+- **sidebar** 백그라운드에서 실행 중이거나 응답 대기 중인 외부 서브에이전트 상태 배지를 사이드바 대화 행, 진행 중 그룹 및 호버 카드에 표시 (#627, PR #746)
+- **sidebar** 왼쪽 사이드바의 로컬 프로젝트와 대화에 표시되는 "This computer" 접미사를 숨기는 옵션(기본 꺼짐) 추가 (PR #755)
+- **quota** 다중 계정 전환 없이 사용할 수 있는 사이드바 읽기 전용 할당량 패널을 추가하고, 빈 모델 선택기를 열어 로컬 AI 인터페이스 원클릭 감지를 지원 (PR #738)
+- **webdav** WebDAV를 통한 사용량 아카이브 및 할당량 주기 동기화, 시작/매일 자동 동기화, 스냅샷 보관 개수 제한 및 인라인 2단계 삭제 확인 지원 (PR #719)
+- **subagents** 동반 서브에이전트 프로토콜에 실시간 개입, 양방향 질문, 외부 세션 정리 및 개요 할당량 표시 옵션을 추가하고 연속 사고 병합과 접이식 작업 그룹 UI 도입 (PR #718, PR #742, PR #749)
+- **ai** 의도 예측에 다중 후보 품질 필터링과 중복 새로고침 방지 적용 (PR #745)
+- **i18n** Antigravity 2.42.0 신규 UI 문구와 명령 검토 팝업 버튼을 13개 언어로 번역 (#739, #748, PR #750)
+- **plugins** 커뮤니티 동반 확장 목록에 Auto Skill 추가 및 종료된 Pi를 Agent Direct로 교체 (PR #727, PR #744)
+
+**버그 수정**
+- **linux** Antigravity 2.42.0에서 Linux 실행 파일과 데스크톱 항목이 `antigravity-app`으로 변경된 사항 지원 (#747, PR #754)
+- **pricing** Google AI Studio 공식 요금 페이지의 새 표 구조 지원 (#715, PR #717)
+- **ssh** SSH 원격 모드에서 데스크톱 디버깅 포트에 잘못 붙는 문제와 설정 저장 시 잠금 충돌로 업데이트 진행 중 오경고가 뜨는 문제 수정 (PR #753)
+- **subagents** 프로세스 시작 실패, 일괄 깨우기 경쟁, 새 실행의 구 캐시 대체, 초대형 출력 줄, 잔류 worktree 잠금으로 인한 멈춤 및 오래된 결과 반환 수정 (#721, #722, #723, #726, PR #729, PR #731, PR #732, PR #733, PR #756)
+- **ai** 프롬프트 개선 출력 한도를 높이고 잘린 스트리밍 응답을 차단해 번역 캐시 오염 방지 (#725, PR #720, PR #735)
+- **proxy** 보안 핸드셰이크 이후 오류 처리, 취소 재확인 및 SOCKS5 인증 길이 검증 보강 (#724, PR #734)
+- **preview** 따옴표 속성에 이스케이프되지 않은 `>` 문자가 있을 때 Office 미리보기 실패 수정 (PR #730)
+- **wsl** WSL 드라이브 마운트 분석 시 드라이브 루트 뒤에 구분자가 없는 경우 오인식 수정 (PR #737)
+- **update** 잘못된 버전 문자열 비교 시 유효한 순서로 오판하던 문제 수정 (PR #736)
+
 ### v2.21.0-beta.13
 
 **새 기능**
@@ -368,6 +391,9 @@ sh ./install.sh
 - **perf** 사용량 대시보드 캐시 만료 시 변경 사항이 없으면 기존 참조를 재사용해 하위 캐시 연쇄 재구성을 막았습니다 (#679)
 - **perf** 분리된 시간 측정 라벨을 해제하고 프롬프트 메뉴 및 자동 접기 탐색 범위를 줄였으며, 의도 예측 컨텍스트 추출을 역순 최근 2턴 읽기로 개선했습니다 (#678)
 
+<details>
+<summary>v2.21.0-beta.11 / v2.20.0</summary>
+
 ### v2.21.0-beta.11
 
 **새 기능**
@@ -388,9 +414,6 @@ sh ./install.sh
 - **ssh** SSH 원격 통계 새로고침 시간 제한을 늘리고 중복 동시 요청을 병합해 느린 연결에서의 원격 오류 표시를 줄였습니다 (#636)
 - **macos** 터미널 SSH 환경 변수를 물려받은 로컬 macOS 데스크톱 창이 SSH 원격 연결로 오인되지 않도록 수정했습니다 (PR #663)
 - **i18n** 중국어 및 영어 인터페이스 문구를 다듬어 워크트리와 대화 동작을 명확히 구분하고, 누락된 번역 대체와 영어 단복수 표기를 수정했습니다 (PR #641, PR #642)
-
-<details>
-<summary>v2.21.0-beta.10 / v2.20.0</summary>
 
 ### v2.21.0-beta.10
 
