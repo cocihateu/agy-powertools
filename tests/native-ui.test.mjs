@@ -2675,7 +2675,7 @@ test('native-panels and native-ui replace raw HTML/SVG title tooltips with theme
   const panelsSrc = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
   const uiSrc = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8');
   assert.equal(panelsSrc.includes("h('title'"), false);
-  assert.match(panelsSrc, /pt-trail-node'[^\n]*'data-pt-tip':call\.detail\|\|call\.label,'data-pt-tip-mono':call\.detail\?'true':undefined,'data-pt-tip-place':'left'/);
+  assert.match(panelsSrc, /pt-trail-node'[^\n]*'data-pt-tip':tip,'data-pt-tip-mono':call\.detail\?'true':undefined,'data-pt-tip-place':'left'/);
   assert.match(panelsSrc, /pt-donut-segment[^\n]*'data-pt-tip':segTip,'aria-label':segTip/);
   assert.match(uiSrc, /'data-testid': 'agy-subagent-badge',\s*'data-subagent-id': subId,\s*'data-pt-tip':/);
 });

@@ -5015,3 +5015,94 @@ test('Corner refresh button after Escape either advances unseen local candidate 
   assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Tag a release');
 });
 
+
+test('direct inline translation lookup/request API shares cache, dedupes, suppresses failures, and clears cleanly', async t => {
+  const harness = createHarness({
+    enabled: true,
+    language: 'zh-CN',
+    betaThinkingTranslate: false,
+    betaActivityTranslate: false
+  }, { useFakeIO: true, useFakeTimers: true });
+  const { h, document, api, env, requests, timers, flushMicrotasks, setOptions, ioInstances } = harness;
+
+  const view = h('div', { 'data-testid': 'conversation-view' });
+  document.body.appendChild(view);
+
+  const translations = new Map([
+    ['Commit and push progress fix', '提交并推送进度修复'],
+    ['Verify live sync and report', '验证 live 同步并汇报'],
+    ['Backup live plugin', '备份 live 插件']
+  ]);
+  harness.setRequestHandler((method, params) => {
+    if (method !== 'beta.translateBatch') return { ok: true };
+    return {
+      ok: true,
+      results: (params.texts || []).map(text => {
+        if (text === 'Fail direct step') return { ok: false, text };
+        return { text: translations.get(text) || `[译] ${text}` };
+      })
+    };
+  });
+
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  const notifications = [];
+  const unsub = controller.subscribeInlineTranslations(() => notifications.push(controller.inlineTranslationRevision()));
+  t.after(() => unsub());
+
+  // 1. OFF by default -> lookup returns '', request sends 0 RPCs
+  assert.equal(controller.lookupInlineTranslation('Commit and push progress fix'), '');
+  controller.requestInlineTranslations(['Commit and push progress fix']);
+  timers.advance(100);
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.translateBatch').length, 0);
+
+  // 2. Turn ON -> uncached lookup returns null; request batches and notifies
+  setOptions({ betaActivityTranslate: true });
+  controller.sync();
+  assert.equal(controller.lookupInlineTranslation('Verify live sync and report'), null);
+  controller.requestInlineTranslations(['Verify live sync and report']);
+  timers.advance(60);
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.translateBatch').length, 1);
+  assert.equal(controller.lookupInlineTranslation('Verify live sync and report'), '验证 live 同步并汇报');
+  assert.ok(notifications.length >= 1);
+
+  // 3. Left DOM step-plan item + direct request deduplicate into a single batch
+  const stepSpan = h('span', { title: 'Backup live plugin' }, 'Backup live plugin');
+  view.appendChild(h('div', { 'data-testid': 'step-plan' }, h('div', { 'data-testid': 'step-plan-item' }, stepSpan)));
+  controller.sync();
+  ioInstances[0].trigger(stepSpan, true);
+  controller.requestInlineTranslations(['Backup live plugin']);
+  timers.advance(60);
+  await flushMicrotasks();
+  const backupBatches = requests.filter(r => r.method === 'beta.translateBatch').slice(1);
+  assert.equal(backupBatches.length, 1);
+  assert.deepEqual([...backupBatches[0].params.texts], ['Backup live plugin']);
+  assert.equal(stepSpan.textContent, '备份 live 插件');
+  assert.equal(controller.lookupInlineTranslation('Backup live plugin'), '备份 live 插件');
+
+  // 4. Failed direct item is suppressed (no retry loop) and clearTranslationMemo resets it
+  controller.requestInlineTranslations(['Fail direct step']);
+  timers.advance(60);
+  await flushMicrotasks();
+  const afterFailCount = requests.filter(r => r.method === 'beta.translateBatch').length;
+  assert.equal(controller.lookupInlineTranslation('Fail direct step'), '');
+  controller.requestInlineTranslations(['Fail direct step']);
+  timers.advance(60);
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.translateBatch').length, afterFailCount);
+
+  const beforeClearNotifications = notifications.length;
+  controller.clearTranslationMemo();
+  assert.ok(notifications.length > beforeClearNotifications);
+  assert.equal(controller.lookupInlineTranslation('Fail direct step'), null);
+  assert.equal(controller.lookupInlineTranslation('Verify live sync and report'), null);
+
+  // 5. Turning betaActivityTranslate OFF notifies subscribers and returns ''
+  const beforeOff = notifications.length;
+  setOptions({ betaActivityTranslate: false });
+  controller.sync();
+  assert.ok(notifications.length > beforeOff);
+  assert.equal(controller.lookupInlineTranslation('Commit and push progress fix'), '');
+});

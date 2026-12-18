@@ -41,7 +41,7 @@ test('progress integrates live phase into header, collapses activity trail by de
       },
       useSyncExternalStore: (_, snapshot) => snapshot()
     };
-    const context = vm.createContext({ React: R, dq: 'icon', document: { createElement: () => ({ dataset: {}, remove() {} }), head: { append() {} } } });
+    const context = vm.createContext({ React: R, dq: 'icon', setInterval: () => 0, clearInterval: () => {}, document: { createElement: () => ({ dataset: {}, remove() {} }), head: { append() {} } } });
     vm.runInContext(readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8'), context);
     const panels = context.__agyPanels({
       t: v => v,
@@ -479,7 +479,7 @@ test('Overview Progress omits redundant tooltips on progress orb and headline un
   };
   const renderTree = progress => {
     const R = { createElement: (type, props, ...children) => ({ type, props: props || {}, children }), useSyncExternalStore: (_, snapshot) => snapshot() };
-    const context = vm.createContext({ React: R, dq: 'icon', document: { createElement: () => ({ dataset: {}, remove() {} }), head: { append() {} } } });
+    const context = vm.createContext({ React: R, dq: 'icon', setInterval: () => 0, clearInterval: () => {}, document: { createElement: () => ({ dataset: {}, remove() {} }), head: { append() {} } } });
     vm.runInContext(readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8'), context);
     const panels = context.__agyPanels({
       t: v => v,
@@ -768,4 +768,170 @@ test('Progress omits duplicate toolCount badge when expanded without checklist a
   const badge = findNode(withTasksToggle, n => n.props?.className === 'pt-ov-badge');
   assert.ok(badge);
   assert.equal(collectText(badge), '1/2');
+});
+
+test('Progress translates task titles, focus, tool details and expanded trail via shared activity translation API', () => {
+  const collectText = node => {
+    if (typeof node === 'string') return node;
+    if (Array.isArray(node)) return node.map(collectText).join(' ');
+    return node && typeof node === 'object' ? collectText(node.children) : '';
+  };
+  const findAll = (node, pred, out = []) => {
+    if (!node || typeof node !== 'object') return out;
+    if (Array.isArray(node)) { for (const c of node) findAll(c, pred, out); return out; }
+    if (pred(node)) out.push(node);
+    return findAll(node.children, pred, out);
+  };
+  const findById = (node, id) => findAll(node, n => n.props?.['data-testid'] === id)[0] || null;
+
+  const cache = new Map([
+    ['Commit and push both merged forks', '提交并推送两个已合并的 fork'],
+    ['Inspect live plugin sync', '检查 live 插件同步'],
+    ['Run npm test', '运行 npm test'],
+    ['Run command', '运行命令']
+  ]);
+  const requested = [];
+  const mountPanel = ({ progress, options }) => {
+    const states = [];
+    let idx = 0;
+    let effects = [];
+    const R = {
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+      useState: init => {
+        const i = idx++;
+        if (!(i in states)) states[i] = typeof init === 'function' ? init() : init;
+        return [states[i], next => { states[i] = typeof next === 'function' ? next(states[i]) : next; }];
+      },
+      useEffect: fn => { effects.push(fn); },
+      useSyncExternalStore: (_, snapshot) => snapshot()
+    };
+    const context = vm.createContext({ React: R, dq: 'icon', setInterval: () => 0, clearInterval: () => {}, document: { createElement: () => ({ dataset: {}, remove() {} }), head: { append() {} } } });
+    vm.runInContext(readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8'), context);
+    const panels = context.__agyPanels({
+      t: v => v,
+      options: () => ({ progress: true, language: 'zh-CN', ...options }),
+      state: () => ({ conversationId: 'conv-tr', progress }),
+      subscribe: () => () => {},
+      revision: () => 0,
+      subscribeActivityTranslations: () => () => {},
+      activityTranslationRevision: () => 0,
+      isActivityTranslationReady: () => true,
+      lookupActivityTranslation: raw => {
+        const s = String(raw ?? '');
+        if (cache.has(s)) return cache.get(s);
+        if (s === 'run_command') return '';
+        return null;
+      },
+      requestActivityTranslations: texts => { requested.push(...texts); }
+    });
+    const render = () => {
+      effects = [];
+      idx = 0;
+      const tree = panels.Progress();
+      for (const fn of effects) fn();
+      return tree;
+    };
+    return { panels, render };
+  };
+
+  // 1. Cached translations: tasks + focus + tool phaseDetail + bilingual tooltips
+  const livePanel = mountPanel({
+    options: { betaActivityTranslate: true },
+    progress: {
+      status: 'running',
+      phase: 'tool',
+      phaseDetail: 'Run command',
+      focus: 'Inspect live plugin sync',
+      toolCount: 4,
+      tasks: [
+        { title: 'Commit and push both merged forks', status: 'complete' },
+        { title: 'run_command', status: 'running' }
+      ],
+      recentActivity: [
+        { id: 'c1', label: 'Run npm test', status: 'running', durationMs: null },
+        { id: 'c2', label: 'Run eslint check', status: 'complete', durationMs: 120 }
+      ]
+    }
+  });
+  const liveTree = livePanel.render();
+  const taskRows = findAll(liveTree, n => n.props?.className === 'pt-task');
+  const taskLabels = taskRows.map(r => findAll(r, n => n.props?.className === 'pt-task-label')[0]);
+  assert.equal(collectText(taskLabels[0]), '提交并推送两个已合并的 fork');
+  assert.equal(taskLabels[0].props['data-pt-tip'], '提交并推送两个已合并的 fork\nCommit and push both merged forks');
+  assert.equal(collectText(taskLabels[1]), 'run_command');
+  assert.equal(taskLabels[1].props['data-pt-tip'], 'run_command');
+  const phaseEl = findById(liveTree, 'agy-progress-phase');
+  assert.equal(collectText(phaseEl), '正在执行：运行命令');
+  assert.equal(phaseEl.props['data-pt-tip'], '正在执行：运行命令\nRun command');
+  const subEl = findAll(liveTree, n => n.props?.className === 'pt-progress-sub')[0];
+  assert.equal(collectText(subEl), '检查 live 插件同步');
+  assert.equal(subEl.props['data-pt-tip'], '检查 live 插件同步\nInspect live plugin sync');
+  // Collapsed trail must NOT queue or show translated activity until opened
+  assert.equal(requested.length, 0);
+  assert.equal(findById(liveTree, 'agy-progress-activity'), null);
+
+  // Opening trail queues missing trail label and renders cached translated label without extra RPC
+  const toolsToggle = findById(liveTree, 'agy-progress-tools-toggle');
+  assert.ok(toolsToggle);
+  toolsToggle.props.onClick();
+  const trailTree = livePanel.render();
+  assert.deepEqual(requested, ['Run eslint check']);
+  const trailLabels = findAll(trailTree, n => n.props?.className === 'pt-trail-label');
+  assert.equal(collectText(trailLabels[0]), '运行 npm test');
+  assert.equal(collectText(trailLabels[1]), 'Run eslint check');
+
+  // 2. Uncached items keep original on first render and queue missing texts via effect
+  requested.length = 0;
+  const uncachedPanel = mountPanel({
+    options: { betaActivityTranslate: true },
+    progress: {
+      status: 'running',
+      phase: 'tool',
+      phaseDetail: 'run_command',
+      focus: 'Uncached focus string',
+      tasks: [{ title: 'Uncached task title', status: 'running' }],
+      recentActivity: [{ id: 'u1', label: 'Uncached trail label', status: 'complete', durationMs: 100 }]
+    }
+  });
+  const uncachedTree = uncachedPanel.render();
+  const uncachedLabel = findAll(uncachedTree, n => n.props?.className === 'pt-task-label')[0];
+  assert.equal(collectText(uncachedLabel), 'Uncached task title');
+  assert.equal(uncachedLabel.props['data-pt-tip'], 'Uncached task title');
+  assert.equal(findById(uncachedTree, 'agy-progress-phase').props['data-pt-tip'], undefined);
+  assert.deepEqual(requested, ['Uncached task title', 'Uncached focus string']);
+
+  // 3. Idle current headline fallback translates and keeps bilingual tooltip
+  requested.length = 0;
+  const idlePanel = mountPanel({
+    options: { betaActivityTranslate: true },
+    progress: {
+      status: 'complete',
+      current: 'Run command',
+      tasks: []
+    }
+  });
+  const idleTree = idlePanel.render();
+  const idleTitle = findAll(idleTree, n => n.props?.className === 'pt-progress-title')[0];
+  assert.equal(collectText(idleTitle), '运行命令');
+  assert.equal(idleTitle.props['data-pt-tip'], '运行命令\nRun command');
+
+  // 4. OFF by default: no requests, original text and single-line tooltips
+  requested.length = 0;
+  const offPanel = mountPanel({
+    options: { betaActivityTranslate: false },
+    progress: {
+      status: 'running',
+      phase: 'tool',
+      phaseDetail: 'Run command',
+      focus: 'Inspect live plugin sync',
+      tasks: [{ title: 'Commit and push both merged forks', status: 'running' }],
+      recentActivity: [{ id: 'o1', label: 'Run npm test', status: 'running', durationMs: null }]
+    }
+  });
+  const offTree = offPanel.render();
+  const offLabel = findAll(offTree, n => n.props?.className === 'pt-task-label')[0];
+  assert.equal(collectText(offLabel), 'Commit and push both merged forks');
+  assert.equal(offLabel.props['data-pt-tip'], 'Commit and push both merged forks');
+  assert.equal(collectText(findById(offTree, 'agy-progress-phase')), '正在执行：Run command');
+  assert.equal(requested.length, 0);
 });
