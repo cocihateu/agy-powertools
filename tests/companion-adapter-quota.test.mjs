@@ -465,3 +465,48 @@ test('native host serves companionQuotas.read for trusted quota adapters and rep
   assert.deepEqual(withoutStamp(JSON.parse(pushed[0].slice(prefix.length, -1))), expected);
   assert.equal(readCount(), 3, 'worker completion forces a refresh');
 });
+
+test('native host companionQuotas.read discovers trusted adapters from userHome when home differs and pluginsDir is omitted', async t => {
+  const tmp = makeTempDir('agy-quota-userhome-');
+  const sentinel = join(tmp.dir, 'sentinel');
+  const previousSentinel = process.env.QUOTA_SENTINEL;
+  process.env.QUOTA_SENTINEL = sentinel;
+  let stop;
+  t.after(async () => {
+    await stop?.();
+    if (previousSentinel === undefined) delete process.env.QUOTA_SENTINEL; else process.env.QUOTA_SENTINEL = previousSentinel;
+    tmp.clean();
+  });
+  const dataDir = join(tmp.dir, 'data');
+  const maintenanceHome = join(tmp.dir, 'maintenance-home');
+  const userHome = join(tmp.dir, 'user-home');
+  mkdirSync(maintenanceHome, { recursive: true });
+  createQuotaMod(join(userHome, '.gemini', 'config', 'plugins'), { quota: true });
+  const portFile = join(tmp.dir, 'port');
+  writeFileSync(portFile, '12398\n');
+  const origin = 'https://127.0.0.1:5038';
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (String(url).includes('/json/list')) {
+      return { json: async () => [{ id: 'local-quota-userhome', type: 'page', title: 'Antigravity', url: origin, webSocketDebuggerUrl: 'ws://127.0.0.1:12398/devtools/page/local-quota-userhome' }] };
+    }
+    throw new Error(`unexpected fetch: ${url}`);
+  });
+  const mock = createMockCdpClient({ origin });
+  const settings = createSettingsStore(dataDir);
+  stop = startNativeIntegration({
+    portFile, dataDir, home: maintenanceHome, userHome, pluginDir: resolve('.'), onStatus() {}, settings,
+    parseSessionData: () => null, discover: async () => ['sampleNativeName'], connect: async () => mock.client
+  });
+  await stop.ready;
+  await mock.attachContext();
+
+  settings.set({ overviewQuota: true, trustedCompanionAdapters: [MOD_ID] });
+  const modsReply = await mock.rpc(1, { method: 'mods.list' });
+  assert.ok(modsReply.mods.some(mod => mod.id === MOD_ID && mod.installed), 'mods.list finds the mod under userHome');
+  const quotaReply = await mock.rpc(2, { method: 'companionQuotas.read', force: true });
+  const stripped = quotaReply.companionQuotas.map(({ fetchedAt, ...item }) => {
+    assert.ok(Number.isFinite(fetchedAt));
+    return item;
+  });
+  assert.deepEqual(stripped, [{ adapterId: ADAPTER_ID, modId: MOD_ID, label: 'CodeBuddy', pills: [MONTHLY_PILL] }]);
+});
