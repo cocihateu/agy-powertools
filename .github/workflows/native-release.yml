@@ -92,7 +92,7 @@ jobs:
           for (const name of ['lib/native-client.js', 'lib/native-ui.js']) {
             const entry = bundle.files.find(file => file.path === name);
             assert.ok(entry, `Missing ${name} in built bundle`);
-            const header = Buffer.from(entry.data, 'base64').toString('utf8').split(/\r?\n/, 5).join('\n');
+            const header = Buffer.from(entry.data, 'base64').toString('utf8').split(/\r?\n/, 25).join('\n');
             const match = header.match(/^[ \t]*const version[ \t]*=[ \t]*'([^']+)';[ \t]*$/m);
             assert.equal(match?.[1], version, `${name} version mismatch`);
           }

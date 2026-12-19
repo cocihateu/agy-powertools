@@ -282,3 +282,17 @@ test('manual fork update guard disables automation without clobbering beta chann
   assert.match(source, /if \(globalThis\.__agyProject\?\.manualUpdatesOnly\) return false;/);
   assert.match(source, /if \(!globalThis\.__agyProject\?\.manualUpdatesOnly\) \{\s*updateCheckStartupTimer/);
 });
+
+test('native-release workflow verifies runtime script headers using at least the stamper line window', () => {
+  const workflow = fs.readFileSync(path.join(repoRoot, '.github/workflows/native-release.yml'), 'utf8');
+  const match = workflow.match(/\.split\(\/\\r\?\\n\/,\s*(\d+)\)\.join\('\\n'\)/);
+  assert.ok(match, 'native-release.yml must inspect runtime script header lines');
+  const windowLines = Number(match[1]);
+  assert.ok(windowLines >= 25, `Expected workflow header window >= 25, got ${windowLines}`);
+  const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+  for (const rel of ['lib/native-client.js', 'lib/native-ui.js']) {
+    const header = fs.readFileSync(path.join(repoRoot, rel), 'utf8').split(/\r?\n/, windowLines).join('\n');
+    const verMatch = header.match(/^[ \t]*const version[ \t]*=[ \t]*'([^']+)';[ \t]*$/m);
+    assert.equal(verMatch?.[1], pkg.version, `${rel} version header must fall within the first ${windowLines} lines`);
+  }
+});
