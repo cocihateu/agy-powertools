@@ -327,6 +327,15 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 
 ## Changelog
 
+### v2.21.0-beta.15
+
+**Fehlerbehebungen**
+- **pricing** Unterstützung für Antigravity 2.42.0 Gemini-Modellnamen ohne „4“ sowie integrierte Gemini-Helium-Referenzpreise und den 3x-Carbon-Kontingentfaktor, wodurch fehlende Kosten und blockierte Kontingentberechnungen behoben werden (#763, PR #762)
+- **routing** Erkennung von Gemini-Anzeigenamen ohne „4“ zusammen mit ihren passenden Antwortmodellen ohne falsche Fremdfamilien-Warnungen (#761, PR #762)
+- **accounts** Übernahme derselben Zuordnung für Free-Tier-Prüfungen und Kontokompatibilität (PR #762)
+- **hooks** Automatische Deaktivierung des Aufwach-Hooks bei abgeschalteten externen Subagenten, um unnötige Node-Starts bei regulären MCP-Aufrufen zu vermeiden (#757)
+- **i18n** Unterstützung der offiziellen mehrsprachigen Antigravity-2.42.0-Labels für Bearbeitungsdauer und das Ausblenden lokaler Rechnernamen in der Seitenleiste
+
 ### v2.21.0-beta.14
 
 **Neue Funktionen**
@@ -370,6 +379,9 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 - **proxy** Mehrere Platzhalter in `*.`-Regeln und Domains mit führendem Punkt in Proxy-Ausnahmen unterstützen (PR #699)
 - **plugins** Aktuelle Einzelrunden-Kontextnutzung und kumulierte Sitzungswerte für Begleit-Erweiterungen getrennt melden (#697, PR #698)
 
+<details>
+<summary>v2.21.0-beta.12 / v2.20.0</summary>
+
 ### v2.21.0-beta.12
 
 **Neue Funktionen**
@@ -390,9 +402,6 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 - **windows** Durchsucht auch umgeleitete Desktop-, öffentliche und Autostart-Ordner nach Windows-Verknüpfungen und entfernt beim Wiederherstellen nur selbst hinzugefügte Parameter (#547, PR #690)
 - **perf** Verwendet unveränderte Nutzungsdaten nach Ablauf des Cache-TTL direkt weiter, ohne nachgelagerte Caches neu aufzubauen (#679)
 - **perf** Gibt abgetrennte Zeit-Labels frei, begrenzt Scans für Prompt-Menü und automatisches Einklappen und liest für die Vorhersage nur die letzten zwei Runden rückwärts (#678)
-
-<details>
-<summary>v2.21.0-beta.11 / v2.20.0</summary>
 
 ### v2.21.0-beta.11
 

@@ -701,3 +701,35 @@ test('Issue #715: createPricingStore.refresh accepts the AI Studio HTML-table pa
   assert.equal(disk.rates.some(rate => rate.model === 'gemini-3.1-pro-preview'), false);
   assert.equal(disk.rates.some(rate => rate.model === 'gemini-3.1-flash-lite'), false);
 });
+
+test('estimateCost falls back bidirectionally between gemini-<name> and gemini-4-<name>, prices gemini-helium out of the box, and applies 3x Carbon quota multiplier', t => {
+  const rates = [
+    { model: 'gemini-4-neon', input: 3, cache: 0.15, output: 15 },
+    { model: 'gemini-4-carbon', input: 4, cache: 0.2, output: 20 },
+    { model: 'gemini-4-hydrogen', input: 1.5, cache: 0.075, output: 7.5 },
+    { model: 'gemini-helium', input: 1.5, cache: 0.075, output: 7.5 }
+  ];
+  const oneMInput = model => ({ model, inputTokens: 1_000_000, cacheReadTokens: 0, outputTokens: 0 });
+  assert.equal(estimateCost(oneMInput('Gemini Neon (XHigh)'), rates), 3);
+  assert.equal(estimateCost(oneMInput('Gemini Carbon (High)'), rates), 4);
+  assert.equal(estimateCost(oneMInput('Gemini Hydrogen (High)'), rates), 1.5);
+  assert.equal(estimateCost(oneMInput('Gemini Helium (XHigh)'), rates), 1.5);
+  assert.equal(estimateCost(oneMInput('Gemini 4 Helium (XHigh)'), rates), 1.5);
+  assert.equal(estimateCost(oneMInput('Orchestrator (Helium)'), rates), 1.5);
+  assert.equal(estimateCost(oneMInput('Gemini Krypton (XHigh)'), rates), null);
+
+  // Direct non-4 rate must take precedence over gemini-4-* when both exist.
+  const withDirectNeon = [{ model: 'gemini-neon', input: 2, cache: 0.1, output: 10 }, ...rates];
+  assert.equal(estimateCost(oneMInput('Gemini Neon (XHigh)'), withDirectNeon), 2);
+
+  // Built-in snapshot prices Gemini Helium out of the box (#763) and applies 3x Carbon quota rate to non-4 Carbon.
+  const dir = mkdtempSync(join(tmpdir(), 'agy-helium-beta-baseline-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createPricingStore(dir);
+  const officialRates = store.get().rates;
+  const quotaRates = store.getQuota().rates;
+  assert.equal(estimateCost(oneMInput('Gemini Helium (XHigh)'), officialRates), 1.5);
+  assert.equal(estimateCost(oneMInput('Gemini 4 Helium (XHigh)'), officialRates), 1.5);
+  assert.equal(estimateCost(oneMInput('Gemini Carbon (High)'), officialRates), 4);
+  assert.equal(estimateCost(oneMInput('Gemini Carbon (High)'), quotaRates), 12);
+});

@@ -327,6 +327,15 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 
 ## Registro de cambios
 
+### v2.21.0-beta.15
+
+**Correcciones**
+- **pricing** Compatibilidad con nombres de modelos Gemini sin «4» de Antigravity 2.42.0 y tarifa base oficial integrada para Gemini Helium junto con el multiplicador 3x de cuota de Carbon, corrigiendo costos vacíos y estimaciones de cuota bloqueadas (#763, PR #762)
+- **routing** Reconocimiento de nombres Gemini sin «4» junto con sus modelos de respuesta reales para evitar falsos avisos de familia cruzada (#761, PR #762)
+- **accounts** Aplicación de la misma correspondencia a los controles de nivel gratuito y compatibilidad de modelos por cuenta (PR #762)
+- **hooks** Desactivación automática del gancho de activación cuando los subagentes externos están apagados para evitar iniciar Node en llamadas MCP normales (#757)
+- **i18n** Compatibilidad con las etiquetas oficiales multilingües de Antigravity 2.42.0 para duración de trabajo y ocultación del equipo local en la barra lateral
+
 ### v2.21.0-beta.14
 
 **Novedades**
@@ -370,6 +379,9 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 - **proxy** Soportar patrones con múltiples comodines `*.` y dominios con punto inicial en las reglas de exclusión de proxy (PR #699)
 - **plugins** Separar el uso de contexto del último turno del acumulado total de la sesión para las extensiones complementarias (#697, PR #698)
 
+<details>
+<summary>v2.21.0-beta.12 / v2.20.0</summary>
+
 ### v2.21.0-beta.12
 
 **Nuevas funciones**
@@ -390,9 +402,6 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 - **windows** Incluye escritorios redirigidos, carpetas públicas y de inicio al escanear accesos directos de Windows, y al restaurar elimina solo los parámetros añadidos por Powertools (#547, PR #690)
 - **perf** Reutiliza el resultado sin cambios del panel de uso al vencer la caché para evitar reconstrucciones en cascada (#679)
 - **perf** Libera etiquetas de tiempo desconectadas, limita el escaneo del menú de prompts y el plegado automático, y extrae en orden inverso solo los últimos dos turnos para la predicción (#678)
-
-<details>
-<summary>v2.21.0-beta.11 / v2.20.0</summary>
 
 ### v2.21.0-beta.11
 

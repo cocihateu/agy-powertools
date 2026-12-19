@@ -327,6 +327,15 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 
 ## Lịch sử phiên bản
 
+### v2.21.0-beta.15
+
+**Sửa lỗi**
+- **pricing** Hỗ trợ tên hiển thị mô hình Gemini không có số 4 trên Antigravity 2.42.0 và tích hợp sẵn giá chuẩn Gemini Helium cùng hệ số hạn mức 3x cho Carbon, khắc phục lỗi trống chi phí và không tính được ngân sách hạn mức (#763, PR #762)
+- **routing** Nhận diện tên Gemini không có số 4 cùng mô hình phản hồi tương ứng để không báo nhầm khác dòng mô hình (#761, PR #762)
+- **accounts** Áp dụng cùng quy tắc khớp tên cho kiểm tra gói miễn phí và khả năng hỗ trợ mô hình của tài khoản (PR #762)
+- **hooks** Tự động tắt hook đánh thức khi tắt tác nhân phụ ngoài để tránh khởi chạy thừa Node trong các lệnh gọi MCP thông thường (#757)
+- **i18n** Tương thích với nhãn thời lượng xử lý đa ngôn ngữ chính thức của Antigravity 2.42.0 và ẩn phụ đề máy cục bộ trên thanh bên
+
 ### v2.21.0-beta.14
 
 **Tính năng mới**
@@ -370,6 +379,9 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 - **proxy** Hỗ trợ mẫu nhiều ký tự đại diện `*.` và tên miền bắt đầu bằng dấu chấm trong quy tắc bỏ qua proxy (PR #699)
 - **plugins** Tách riêng dung lượng ngữ cảnh của lượt gần nhất khỏi tổng tích lũy cả phiên cho các tiện ích đồng hành (#697, PR #698)
 
+<details>
+<summary>v2.21.0-beta.12 / v2.20.0</summary>
+
 ### v2.21.0-beta.12
 
 **Tính năng mới**
@@ -390,9 +402,6 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 - **windows** Mở rộng quét lối tắt Windows sang màn hình nền chuyển hướng, thư mục công cộng và khởi động cùng hệ thống; khi khôi phục chỉ gỡ tham số do Powertools thêm vào (#547, PR #690)
 - **perf** Tái sử dụng kết quả thống kê cũ khi bộ nhớ đệm hết hạn mà dữ liệu không đổi, tránh dựng lại hàng loạt bộ nhớ đệm phía sau (#679)
 - **perf** Giải phóng nhãn thời gian đã gỡ khỏi trang, thu hẹp phạm vi quét menu lời nhắc và tự động thu gọn, đồng thời đọc ngược hai lượt gần nhất cho dự đoán ý định (#678)
-
-<details>
-<summary>v2.21.0-beta.11 / v2.20.0</summary>
 
 ### v2.21.0-beta.11
 

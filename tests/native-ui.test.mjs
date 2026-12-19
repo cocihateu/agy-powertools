@@ -23307,5 +23307,95 @@ test('sidebarHideLocalMachine ignores unsafe chrome.i18n message characters in C
   const css = styleNode?.textContent || '';
   assert.doesNotMatch(css, /bad"label/);
   assert.match(css, /\[data-subtext="This computer" i\]/);
+  assert.match(css, /\[data-subtext="此计算机" i\]/);
+  assert.match(css, /\[data-subtext="這台電腦" i\]/);
+  p.context.__agyPowertools.dispose();
+});
+
+test('official Antigravity Chinese Worked for labels ("处理用时" / "已工作") are recognized for turn timing enhancement', async () => {
+  const p = page(true);
+  p.context.location.pathname = '/c/conv-official-zh';
+  const settings = { enabled: true, timing: true, toolDetails: false, language: 'zh-CN', localizeHostUi: true };
+  p.context.__agyInitialSettings = { ...settings };
+  const makeBox = (extra = {}) => ({
+    isConnected: true,
+    dataset: {},
+    style: {},
+    textContent: '',
+    childNodes: [],
+    closest: () => null,
+    contains: () => false,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    getAttribute: () => null,
+    setAttribute() {},
+    removeAttribute() {},
+    addEventListener() {},
+    removeEventListener() {},
+    insertBefore(node) { node.remove = () => {}; return node; },
+    ...extra
+  });
+  const labelSpan = makeBox({ textContent: '处理用时 12 秒' });
+  const trigger = makeBox({
+    textContent: '处理用时 12 秒',
+    querySelectorAll: sel => (sel === 'span' ? [labelSpan] : [])
+  });
+  const response = makeBox({
+    id: 'resp-official-zh-1',
+    turnIdx: 0,
+    querySelector: sel => (sel === '[data-testid="worked-for-collapsible"]' ? trigger : null),
+    querySelectorAll: sel => (sel === 'button,[role="button"]' ? [trigger] : [])
+  });
+  trigger.closest = sel => (sel === '[data-testid="agent-response"]' ? response : null);
+  labelSpan.closest = sel => (sel === '[data-testid="agent-response"]' ? response : null);
+  p.document.querySelectorAll = sel => (sel === '[data-testid="agent-response"]' ? [response] : []);
+  p.context.__agyNativeAdapter.wrap = el => el;
+  p.context.__agyNativeAdapter.fiber = el => (
+    typeof el?.turnIdx === 'number'
+      ? { memoizedProps: { container: { steps: [{ step: { case: 'userInput' }, metadata: { stepIndex: el.turnIdx * 10 } }] } }, return: null }
+      : null
+  );
+  p.context.HU = m => m?.stepIndex;
+  p.context.React = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+    Fragment: 'fragment',
+    useState: init => [typeof init === 'function' ? init() : init, () => {}],
+    useEffect: fn => { fn(); },
+    useSyncExternalStore: (_, getSnap) => getSnap()
+  };
+  p.context.HC = ({ children }) => children;
+  p.context.IC = ({ children }) => children;
+  p.context.JC = ({ children, ...props }) => ({ type: 'div', props, children });
+  p.context.KC = ({ children }) => children;
+  p.context.Uy = 'button';
+  p.context.dq = 'icon';
+  p.context.Sy = ({ children }) => children;
+  p.context.ReactDOM = { createRoot: () => ({ render() {}, unmount() {} }) };
+  p.context.__agyI18n = { t: s => s, uiText: (zh, en, lang) => (lang === 'en' ? en : zh) };
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyNativeAdapter.responseIndex = () => 0;
+  p.context.__agyPanels = () => ({ Page: () => null, Sidebar: () => null, dispose() {} });
+  const convState = {
+    conversationId: 'conv-official-zh',
+    stateRev: 1,
+    turns: [{
+      turnNumber: 1,
+      stepIndexStart: 0,
+      stepIndexEnd: 2,
+      status: 'completed',
+      durationMs: 42000,
+      completedAtIso: '2026-12-19T06:00:00.000Z',
+      toolCallCount: 0
+    }],
+    settings
+  };
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    const reply = req.method === 'state' ? { ...convState, settings: { ...settings } } : { ...settings };
+    queueMicrotask(() => p.context.__agyPowertoolsReceive?.(req.id, reply));
+  };
+  vm.runInContext(source, p.context);
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(labelSpan.textContent, '用时 42秒');
   p.context.__agyPowertools.dispose();
 });
