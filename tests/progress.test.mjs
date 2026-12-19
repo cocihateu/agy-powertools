@@ -327,6 +327,30 @@ test('Issue #139: parseUpdateSteps parses JSON-string and Array payloads, maps a
     assert.equal(pSubSecond.source,'update_steps');
     assert.equal(pSubSecond.stale,false);
     assert.equal(pSubSecond.tasksFromPriorTurn,false);
+
+    // 4e. Completed follow-up turn with pure text reply (no substantive tools) keeps unfinished prior checklist paused
+    const turn3TextOnly={stepIndexStart:20,status:'complete',startedAtMs:8000,completedAtMs:8500,toolCallCount:0,toolCalls:[]};
+    const pTextFollowUp=readProgress(dir,'conv-text-followup',[turn2,turn3TextOnly],arraySteps,9000);
+    assert.equal(pTextFollowUp.source,'update_steps');
+    assert.equal(pTextFollowUp.stale,false);
+    assert.equal(pTextFollowUp.tasksFromPriorTurn,true);
+
+    // 4f. Completed follow-up turn with substantive tool calls supersedes an abandoned prior checklist
+    const turn3Substantive={
+      stepIndexStart:20,status:'complete',startedAtMs:8000,completedAtMs:9000,toolCallCount:1,
+      toolCalls:[{id:'t1',toolName:'run_command',itemLabel:'Run tests',startedAtIso:new Date(8100).toISOString(),completedAtIso:new Date(8800).toISOString()}]
+    };
+    const pSubstantiveFollowUp=readProgress(dir,'conv-substantive',[turn2,turn3Substantive],arraySteps,9500);
+    assert.equal(pSubstantiveFollowUp.source,'update_steps');
+    assert.equal(pSubstantiveFollowUp.stale,true);
+    assert.equal(pSubstantiveFollowUp.tasksFromPriorTurn,true);
+
+    // 4g. Crossing a completed follow-up turn into turn 4 marks the earlier unfinished checklist stale even while turn 4 runs
+    const turn4Running={stepIndexStart:30,status:'running',startedAtMs:10000,toolCallCount:0,toolCalls:[]};
+    const pSupersededTurn4=readProgress(dir,'conv-turn4',[turn2,turn3TextOnly,turn4Running],arraySteps,10500);
+    assert.equal(pSupersededTurn4.source,'update_steps');
+    assert.equal(pSupersededTurn4.stale,true);
+    assert.equal(pSupersededTurn4.tasksFromPriorTurn,true);
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
 
