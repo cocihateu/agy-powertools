@@ -1700,3 +1700,75 @@ test('real host prompt enhancer honors isolated proxy settings and user-home glo
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.match(JSON.stringify(body), /HOST_USER_HOME_RULE/);
 });
+
+test('host accounts recordQuotaSnapshot persists synchronously without clearing confirmedQuotaEmail', async t => {
+  const f = hostAccountsFixture(t);
+  const baseTs = 100_000;
+  const synced = await f.store.syncActiveAsync({ email: 'one@example.com' });
+  assert.equal(synced.confirmedQuotaEmail, 'one@example.com');
+  const listCallsBefore = f.calls.filter(c => c[0] === 'list').length;
+  const sampleGroups = [{ displayName: 'Claude', buckets: [{ bucketId: 'b1', window: '5h', remainingFraction: 0.75, resetTimeMs: baseTs + 3600_000 }] }];
+  const ok = f.store.recordQuotaSnapshot('one@example.com', sampleGroups, baseTs + 1000);
+  assert.equal(ok, true);
+  assert.equal(f.store.confirmedQuotaEmail(), 'one@example.com');
+  assert.equal(f.calls.filter(c => c[0] === 'list').length, listCallsBefore);
+  const saved = f.store.list().accounts.find(a => a.email === 'one@example.com');
+  assert.equal(saved.groups[0].buckets[0].remainingFraction, 0.75);
+  assert.equal(saved.quotaObservedAtMs, baseTs + 1000);
+  assert.equal(saved.syncedAtMs, baseTs + 1000);
+  // Deduplicates unchanged snapshot within 30s without bumping timestamp
+  assert.equal(f.store.recordQuotaSnapshot('one@example.com', sampleGroups, baseTs + 10_000), true);
+  assert.equal(f.store.list().accounts.find(a => a.email === 'one@example.com').quotaObservedAtMs, baseTs + 1000);
+  // Unknown or invalid email returns false without clearing confirmed email
+  assert.equal(f.store.recordQuotaSnapshot('missing@example.com', sampleGroups, baseTs + 20_000), false);
+  assert.equal(f.store.recordQuotaSnapshot('', sampleGroups, baseTs + 20_000), false);
+  assert.equal(f.store.confirmedQuotaEmail(), 'one@example.com');
+});
+
+test('host detectLocalProviders uses userHome and completed intent prediction receives dataDir', async t => {
+  const { runInNewContext } = await import('node:vm');
+  const root = mkdtempSync(join(tmpdir(), 'agy-host-detect-predict-'));
+  const dataDir = join(root, 'data'), userHome = join(root, 'user'), home = join(root, 'maintenance');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(join(userHome, '.config', 'magpie'), { recursive: true });
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(userHome, '.config', 'magpie', 'gateway.json'), JSON.stringify({ addr: '127.0.0.1:3425' }));
+  const portFile = join(root, 'DevToolsActivePort'); writeFileSync(portFile, '54998');
+  const origin = 'https://127.0.0.1:54998';
+  const target = { id: 'hub', type: 'page', url: origin, title: 'Antigravity', webSocketDebuggerUrl: 'ws://127.0.0.1:54998/hub' };
+  t.mock.method(globalThis, 'fetch', async () => ({ json: async () => [target] }));
+  let receive, detectOpts, predictOpts; const replies = new Map();
+  const provider = { id: 'p', protocol: 'openai', baseUrl: 'https://api.example.invalid/v1', apiKey: 'test' };
+  const runtime = startNativeIntegration({ dataDir, home, userHome, portFile, env: {}, wsl: false, completedTurnRetryDelays: [],
+    settings: { get: () => ({ enabled: true, betaComposerPredict: true, betaAiPredictModel: 'p::m' }) },
+    aiProvidersStore: { list: () => [provider], resolveModel: () => ({ ok: true, provider, protocol: provider.protocol, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: 'm' }) },
+    detectLocalAiProviders: async opts => { detectOpts = opts; return { ok: true, providers: [{ id: 'magpie', baseUrl: 'http://127.0.0.1:3425/v1' }] }; },
+    intentPredictor: { predict: async opts => { predictOpts = opts; return { ok: true, suggestion: 'Run tests', suggestions: ['Run tests'] }; } },
+    parseSessionData: () => ({ turns: [{ role: 'user', text: 'Fix bug' }, { role: 'assistant', text: 'Fixed the bug.' }] }), onStatus() {}, discover: async () => [],
+    connect: async () => ({ socket: { addEventListener() {}, close() {} }, onEvent(fn) { receive = fn; },
+      async send(method, params = {}) {
+        if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } };
+        if (method === 'Runtime.enable') await receive({ method: 'Runtime.executionContextCreated', params: { context: { id: 1, origin, auxData: { isDefault: true, frameId: 'frame' } } } });
+        if (method === 'Runtime.evaluate' && params.expression.includes('const isHub=')) return { result: { value: { isHub: true, ua: 'Antigravity/2.42.0' } } };
+        if (method === 'Runtime.evaluate' && params.expression.startsWith('globalThis.__agyPowertoolsReceive?.(')) runInNewContext(params.expression, { __agyPowertoolsReceive: (id, value) => replies.set(id, value) });
+        return { result: { value: false } };
+      }
+    })
+  });
+  t.after(async () => { await runtime(); rmSync(root, { recursive: true, force: true }); });
+  await runtime.ready;
+  const rpc = async (id, method, extra = {}) => { await receive({ method: 'Runtime.bindingCalled', params: { name: '__agyPowertoolsHost', executionContextId: 1, payload: JSON.stringify({ id, method, ...extra }) } }); return replies.get(id); };
+  const detected = await rpc(1, 'beta.detectLocalProviders');
+  assert.equal(detected.ok, true);
+  assert.equal(detectOpts.home, userHome);
+  assert.notEqual(detectOpts.home, home);
+  const predicted = await rpc(2, 'beta.predictIntent', {
+    conversationId: '11111111-1111-4111-8111-111111111111',
+    completed: true,
+    language: 'en',
+    turns: [{ user: 'Fix bug', assistant: 'Fixed the bug.' }]
+  });
+  assert.equal(predicted.ok, true, JSON.stringify(predicted));
+  assert.equal(predictOpts.dataDir, dataDir);
+  assert.equal(predictOpts.home, home);
+});

@@ -351,6 +351,19 @@ test('Issue #139: parseUpdateSteps parses JSON-string and Array payloads, maps a
     assert.equal(pSupersededTurn4.source,'update_steps');
     assert.equal(pSupersededTurn4.stale,true);
     assert.equal(pSupersededTurn4.tasksFromPriorTurn,true);
+
+    // 4h. Completed follow-up turn containing only meta tools (update_focus/update_steps) must not fall back to toolCallCount
+    const turn3MetaOnly={
+      stepIndexStart:20,status:'complete',startedAtMs:8000,completedAtMs:8600,toolCallCount:2,
+      toolCalls:[
+        {id:'m1',toolName:'update_focus',itemLabel:'Checking status',startedAtIso:new Date(8100).toISOString(),completedAtIso:new Date(8200).toISOString()},
+        {id:'m2',toolName:'update_steps',itemLabel:'Updating checklist',startedAtIso:new Date(8300).toISOString(),completedAtIso:new Date(8400).toISOString()}
+      ]
+    };
+    const pMetaOnly=readProgress(dir,'conv-meta-only',[turn2,turn3MetaOnly],arraySteps,9000);
+    assert.equal(pMetaOnly.source,'update_steps');
+    assert.equal(pMetaOnly.stale,false);
+    assert.equal(pMetaOnly.tasksFromPriorTurn,true);
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
 

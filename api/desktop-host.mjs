@@ -14,6 +14,7 @@ import { createNativeDeclarationCache } from '../lib/native-cache.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let activeProfile;
+let startingProfile;
 const baseRestricted = { macAutoRelaunch: false, autoCheckUpdates: false, autoInstallUpdates: false, updateChannel: 'beta' };
 const accountRestricted = { multiAccount: false, accountSwitcher: false, autoSwitchAccount: false };
 function absolute(value, label) { if (typeof value !== 'string' || !path.isAbsolute(value)) throw Error(`${label} must be an absolute path`); return path.resolve(value); }
@@ -28,7 +29,9 @@ export async function startDesktopHost({ apiVersion, profileDir, sessionDataDir,
   if (typeof restart !== 'function') throw Error('Host must provide its own restart callback');
   if (accounts !== undefined && (!accounts || typeof accounts !== 'object' || typeof accounts.list !== 'function' || typeof accounts.switchTo !== 'function' || typeof accounts.remove !== 'function' || (accounts.reloadActive !== undefined && typeof accounts.reloadActive !== 'function'))) throw Error('Invalid desktop host accounts adapter');
   const profile = absolute(profileDir, 'profileDir');
-  if (activeProfile) throw Error('A desktop host integration is already active in this process');
+  if (activeProfile || startingProfile) throw Error('A desktop host integration is already active in this process');
+  startingProfile = profile;
+  try {
   const session = absolute(sessionDataDir, 'sessionDataDir');
   const appData = absolute(appDataDir, 'appDataDir');
   const data = absolute(dataDir, 'dataDir');
@@ -125,4 +128,7 @@ export async function startDesktopHost({ apiVersion, profileDir, sessionDataDir,
     },
     settings
   });
+  } finally {
+    startingProfile = undefined;
+  }
 }

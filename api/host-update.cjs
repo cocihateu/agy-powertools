@@ -23,6 +23,7 @@ async function download(url,fetcher,maxBytes){
   const response=await fetcher(target.href,{redirect:'manual',signal:AbortSignal.timeout(120000)});
   if([301,302,303,307,308].includes(response.status)){const location=response.headers.get('location');await response.body?.cancel();if(!location)throw Error('Missing redirect');target=new URL(location,target);continue;}
   if(!response.ok){await response.body?.cancel();throw Error('Fork download HTTP '+response.status);}
+  if(!response.body)throw Error('Empty fork release response');
   const chunks=[];let size=0;for await(const chunk of response.body){size+=chunk.length;if(size>maxBytes)throw Error('Fork release exceeds size limit');chunks.push(chunk);}return Buffer.concat(chunks);
  }
  throw Error('Too many release redirects');

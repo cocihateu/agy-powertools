@@ -75,3 +75,23 @@ test('unsupported host proxy changes are rejected before settings are persisted'
  const other=path.join(dir,'new');const commandLine={removeSwitch(){},appendSwitch(){},getSwitchValue(){return '';}};
  assert.throws(()=>prepareHostNetwork({apiVersion:1,dataDir:other,commandLine,env:{},initialSettings:{proxyEnabled:true,proxyUrl:'socks5://127.0.0.1:1080'}}));assert.equal(fs.existsSync(path.join(other,'settings.json')),false);
 });
+
+test('createCloudAgent honors proxyBypass rules and loopback variants while tunneling other HTTPS hosts', t => {
+  const dir = temporary(t), map = new Map();
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ proxyEnabled: true, proxyUrl: 'http://127.0.0.1:17878', proxyBypass: 'localhost,127.0.0.1,::1,*.internal,api.example.com' }));
+  const commandLine = { removeSwitch: key => map.delete(key), appendSwitch: (key, value) => map.set(key, value), getSwitchValue: key => map.get(key) || '' };
+  const runtime = prepareHostNetwork({ apiVersion: 1, dataDir: dir, commandLine, env: {} });
+  for (const url of ['https://127.0.0.2/health', 'https://service.internal/v1', 'https://api.example.com/v1']) {
+    const agent = runtime.createCloudAgent(url);
+    try { assert.equal(agent.constructor.name, 'Agent', `expected direct Agent for ${url}`); } finally { agent.destroy(); }
+  }
+  const proxied = runtime.createCloudAgent('https://daily-cloudcode-pa.googleapis.com');
+  try { assert.equal(proxied.constructor.name, 'TunnelAgent'); } finally { proxied.destroy(); }
+});
+
+test('nativeApiMessages falls back to English keys for unknown languages', async () => {
+  const { nativeApiMessages } = await import('../lib/locales/native-api.mjs');
+  const pack = nativeApiMessages('xx-UNKNOWN');
+  assert.equal(pack['Check upstream'], 'Check upstream');
+  assert.equal(pack['Upstream is up to date.'], 'Upstream is up to date.');
+});

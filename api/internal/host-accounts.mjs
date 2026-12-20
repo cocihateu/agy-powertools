@@ -43,6 +43,7 @@ function metadata(value) {
     disabled: value.disabled === true, hasCredential: value.hasCredential === true,
     onboardingAccepted: value.onboardingAccepted === true,
     isGcpTos: typeof value.isGcpTos === 'boolean' ? value.isGcpTos : null,
+    ...(Number.isFinite(value.quotaObservedAtMs) ? { quotaObservedAtMs: value.quotaObservedAtMs } : {}),
     syncedAtMs: timestamp(value.syncedAtMs), lastUsedAtMs: timestamp(value.lastUsedAtMs),
     ...(typeof value.needsRefresh === 'boolean' ? { needsRefresh: value.needsRefresh } : {}),
     ...(typeof value.refreshing === 'boolean' ? { refreshing: value.refreshing } : {}),
@@ -224,7 +225,25 @@ export function createHostAccountsStore(directory, { hostAccounts, now = () => D
       state.activeId = target.id; state.pendingSwitch = null; confirmedEmail = uiEmail; save(state);
       return response(state, { confirmedQuotaEmail: uiEmail, canRecordQuota: true, ...(p?.manual ? { manualSwitchConfirmed: true } : {}) });
     },
-    recordQuotaSnapshot(snapshot) { return store.syncActiveAsync(snapshot); },
+    recordQuotaSnapshot(email, snapshotGroups, observedAt = now()) {
+      const cleanEmail = emailOf(email);
+      if (!validEmail(cleanEmail)) return false;
+      const cleanGroups = groups(snapshotGroups);
+      if (!cleanGroups.length) return false;
+      const state = load();
+      const target = state.accounts.find(a => a.email === cleanEmail);
+      if (!target) return false;
+      const ts = Number.isFinite(observedAt) && observedAt > 0 ? Math.floor(observedAt) : now();
+      const unchanged = JSON.stringify(target.groups) === JSON.stringify(cleanGroups)
+        && Number.isFinite(target.quotaObservedAtMs)
+        && ts - target.quotaObservedAtMs < 30_000;
+      if (unchanged) return true;
+      target.groups = cleanGroups;
+      target.syncedAtMs = ts;
+      target.quotaObservedAtMs = ts;
+      save(state);
+      return true;
+    },
     async prepareAdd({ pendingAlias = '' } = {}) {
       const state = await readHost(); requireSupported(); assertIdle(state);
       const active = state.accounts.find(a => a.email === currentEmail);

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createSettingsStore } from '../lib/settings.mjs';
-import { proxySpecFromSettings, chromiumProxyArgs, inspectProxyRuntime } from '../lib/proxy.mjs';
+import { proxySpecFromSettings, chromiumProxyArgs, inspectProxyRuntime, shouldBypassProxy } from '../lib/proxy.mjs';
 import tunnel from './internal/tunnel.cjs';
 export const HOST_NETWORK_API_VERSION = 1;
 const KEYS = /^(HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|AGY_POWERTOOLS_PROXY_SPEC)$/i;
@@ -48,7 +48,7 @@ export function prepareHostNetwork({ apiVersion, dataDir, commandLine, env = pro
   return Object.freeze({
     apiVersion: 1,
     browserProxy: spec.enabled ? { mode: 'fixed_servers', proxyRules: spec.url, proxyBypassRules: spec.bypass.split(',').map(value => value === '::1' ? '[::1]' : value).join(';') } : { mode: 'direct' },
-    createCloudAgent: upstream => tunnel.createCloudAgent(upstream, spec),
+    createCloudAgent: upstream => tunnel.createCloudAgent(upstream, spec, { shouldBypass: shouldBypassProxy }),
     status() { const { configured, active, mismatch, reason } = inspectProxyRuntime(store.get(), env); return { configured, active, mismatch, reason }; },
     relaunchArguments(argv) {
       const current = validateHostProxySettings(store.get());

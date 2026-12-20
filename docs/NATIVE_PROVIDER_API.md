@@ -53,16 +53,16 @@ api.registerSettingsPanel({title: '模型连接', entrypoint: 'ui.html', request
 
 没有后台静默安装，也没有启动/12 小时自动检查。设置 → 关于中为兼容 fork 隐藏了“更新渠道”和“启动时自动检查更新”，仅保留手动“检测上游更新”和“检查更新”。`sync-upstream.yml`（工作流名 `Sync upstream and build compatible release`）支持在 GitHub Actions 一键手动触发：先在临时环境合并 `WhiteBr1ck/agy-powertools`（仅当冲突全部属于四个版本声明文件、且相对合并基线的 fork 变化只有构建版本号时自动采用上游版本），全量测试通过后直接非强推合并到 `main` 并立即通过 `workflow_call` 调用 `native-release.yml` 构建发布 `-native.<N>` 兼容版本；若存在真实代码冲突，则中止合并并报告冲突文件，`main` 保持不变。
 
-源码中的 `package.json`、`package-lock.json`、`plugin.json`、Sidecar 版本跟随上游（当前 2.19.18）。**不要把 `-native.N` 写回源码主分支**：只在发布 Action 的临时 checkout 中生成这个发行号。这样常规上游版本升级不再重复撞上这四个文件。
+源码中的 `package.json`、`package-lock.json`、`plugin.json`、Sidecar 版本跟随上游 `beta` 轨道（当前 `2.21.0-beta.16`）。**不要把 `-native.N` 写回源码主分支**：只在发布 Action 的临时 checkout 中生成这个发行号。这样常规上游版本升级不再重复撞上这四个文件。
 
 后续推荐同步流程：如果 GitHub 仓库页 **Sync fork** 显示绿色 **Update branch**（无冲突），直接点击即可合并到 `main` 并自动触发 `Build compatible fork release`；若遇到版本文件冲突或不方便逐个合并，直接运行 **Actions → Sync upstream and build compatible release → Run workflow**，单次工作流即可完成合并、测试、推送 `main` 并发布兼容版。切勿点击红色的 **Discard N commits**。成功同步后 fork 显示 ahead 是正常现象，代表扩展 API 等定制提交被保留。
 
-`native-release.yml` 在 main 更新或手动触发后：完整 Linux 测试 → 三包联合测试 → Stamp 独立构建号 → 打包 → 发布兼容 prerelease。普通 CI artifact 不等于可安装发行版。构建失败不会发布。客户端的兼容渠道会读取 fork 的 native prerelease，原生 stable/beta 选项仍影响上游版本检测。
+`native-release.yml` 在 main 更新或手动触发后：完整 Linux 测试 → 三包联合测试 → Stamp 独立构建号 → 打包 → 发布兼容 prerelease。普通 CI artifact 不等于可安装发行版。构建失败不会发布。客户端的兼容渠道会读取 fork 的 native prerelease；宿主托管模式下 `updateChannel` 锁定为 `beta` 且在界面隐藏，检测上游更新始终按 `beta` 轨道检查。
 
 ## GitHub 配置
 
 - 功能分支合并到 main 后，仓库变量 `LAB_NATIVE_REF` 设置为 `main`（初始默认 `feat/native-companion-api`，供两边分支联测）。
-- 手动同步工作流不需要 Actions 创建 PR 权限；它只推送唯一命名的候选分支并给出比较链接，由你在 GitHub 页面创建/合并 PR。仓库现有权限保持不变。
+- `sync-upstream.yml`（`Sync upstream and build compatible release`）需要 `contents: write` 权限：在合并上游 `beta` 并通过全量测试与三包契约测试后直接非强推到 `main` 并触发 `native-release.yml`；如遇源码冲突则中止合并并报告冲突文件，`main` 保持不变。
 - 日常流程：客户端检测上游 → GitHub 同步/合并 → Action 构建发布成功 → 客户端检查兼容版 → 点击更新重启。
 - 不要安装 WhiteBr1ck 的原版发行包覆盖此 fork，否则会丢失 Native API。兼容安装器会拒绝缺少 API 标记的包。
 

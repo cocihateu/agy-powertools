@@ -27,19 +27,25 @@ class TunnelAgent extends https.Agent {
       if(response.statusCode!==200){socket.destroy();done(new Error(`代理拒绝隧道：HTTP ${response.statusCode}`));return;}
       if(head.length)socket.unshift(head);
       const {host:ignoredHost,hostname:ignoredHostname,port:ignoredPort,path:ignoredPath,...tlsOptions}=options;
-      secure=tls.connect({...tlsOptions,socket,servername:options.servername || (net.isIP(host)?undefined:host)});
-      secure.once('error',error=>done(error));secure.once('secureConnect',()=>done(null,secure));
+      const onTlsError = error => done(error);
+      secure = tls.connect({...tlsOptions,socket,servername:options.servername || (net.isIP(host)?undefined:host)});
+      secure.once('error', onTlsError);
+      secure.once('secureConnect', () => { secure.off('error', onTlsError); done(null, secure); });
     });
     connect.end();
     return undefined;
   }
 }
-function createCloudAgent(upstream,proxy,options={}) {
+function createCloudAgent(upstream,proxy={},options={}) {
+  const { shouldBypass, ...agentOptions } = options;
   const url=new URL(upstream);
-  if(url.protocol==='http:') return new http.Agent({keepAlive:true,...options});
-  if(proxy.enabled===false || !proxy.url) return new https.Agent({keepAlive:true,...options});
-  if(['localhost','127.0.0.1','[::1]'].includes(url.hostname)) return new https.Agent({keepAlive:true,...options});
-  return new TunnelAgent(proxy.url,options);
+  if(url.protocol==='http:') return new http.Agent({keepAlive:true,...agentOptions});
+  if(proxy.enabled===false || !proxy.url) return new https.Agent({keepAlive:true,...agentOptions});
+  const bypassed = typeof shouldBypass === 'function'
+    ? shouldBypass(url, proxy.bypass)
+    : ['localhost','127.0.0.1','[::1]'].includes(url.hostname);
+  if(bypassed) return new https.Agent({keepAlive:true,...agentOptions});
+  return new TunnelAgent(proxy.url,agentOptions);
 }
 
 module.exports={TunnelAgent,createCloudAgent};
