@@ -28,7 +28,16 @@ async function download(url,fetcher,maxBytes){
  }
  throw Error('Too many release redirects');
 }
-function acquireUpdateLock(dataDir,{pid=process.pid,isAlive=owner=>{try{process.kill(owner,0);return true;}catch(error){if(error.code==='ESRCH')return false;throw error;}}}={}){
+function sleepSync(ms){if(ms>0)Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms);}
+function renameRetrySync(from,to,{retries=8,delayMs=75}={}){
+ for(let attempt=0;;attempt++){
+  try{fs.renameSync(from,to);return;}catch(error){
+   if(attempt>=retries||!['EPERM','EACCES','EBUSY'].includes(error?.code))throw error;
+   sleepSync(delayMs);
+  }
+ }
+}
+function acquireUpdateLock(dataDir,{pid=process.pid,now=()=>Date.now(),staleMs=15*60*1000,isAlive=owner=>{try{process.kill(owner,0);return true;}catch(error){if(error.code==='ESRCH')return false;if(error.code==='EPERM')return true;throw error;}}}={}){
  const file=path.join(dataDir,'native-update.lock');fs.mkdirSync(dataDir,{recursive:true,mode:0o700});
  const nonce=crypto.randomUUID();
  for(let attempt=0;attempt<2;attempt++){
@@ -38,11 +47,12 @@ function acquireUpdateLock(dataDir,{pid=process.pid,isAlive=owner=>{try{process.
    const stat=fs.lstatSync(file);if(!stat.isFile()||stat.isSymbolicLink()||stat.size>4096)throw Error('Invalid update lock; manual review required');
    const saved=fs.readFileSync(file,'utf8');let owner;try{owner=JSON.parse(saved);}catch{throw Error('Incomplete update lock; manual review required');}
    if(owner.format!==1||!Number.isInteger(owner.pid)||owner.pid<=0||typeof owner.nonce!=='string')throw Error('Invalid update lock');
-   if(isAlive(owner.pid))throw Error('Another update is running');
+   const stale=Number.isFinite(owner.createdAt)&&now()-owner.createdAt>=staleMs;
+   if(isAlive(owner.pid)&&!stale)throw Error('Another update is running');
    if(fs.readFileSync(file,'utf8')!==saved)throw Error('Update lock changed');
    fs.unlinkSync(file);continue;
   }
-  try{fs.writeFileSync(fd,JSON.stringify({format:1,pid,nonce,createdAt:Date.now()}));}finally{fs.closeSync(fd);}
+  try{fs.writeFileSync(fd,JSON.stringify({format:1,pid,nonce,createdAt:now()}));}finally{fs.closeSync(fd);}
   return ()=>{try{const owner=JSON.parse(fs.readFileSync(file,'utf8'));if(owner.nonce===nonce)fs.unlinkSync(file);}catch(error){if(error.code!=='ENOENT')throw error;}};
  }
  throw Error('Unable to acquire update lock');
@@ -102,7 +112,7 @@ function applyPendingHostUpdate({pluginDir,dataDir}={}){
  if(plan.format!==1||plan.pluginDir!==root||!Array.isArray(plan.files)||plan.files.length>2000)throw Error('Invalid pending update');
  for(const [key,prefix]of [['stage','.powertools-native-update-'],['backup','.powertools-native-backup-']])if(path.dirname(plan[key])!==path.dirname(root)||!path.basename(plan[key]).startsWith(prefix))throw Error('Pending update escaped plugin parent');
  // A previous interrupted promotion leaves the old directory available to restore.
- if(!fs.existsSync(root)&&fs.existsSync(plan.backup))fs.renameSync(plan.backup,root);
+ if(!fs.existsSync(root)&&fs.existsSync(plan.backup))renameRetrySync(plan.backup,root);
  const current=ownedDirectory(root);if(current.version!==plan.oldVersion)throw Error('Installed version changed since staging');
  if(fs.existsSync(plan.backup)||!fs.existsSync(plan.stage)||fs.lstatSync(plan.stage).isSymbolicLink())throw Error('Staging state changed; manual review required');
  const expected=new Map(plan.files.map(f=>[f.path,f.sha256]));
@@ -110,8 +120,8 @@ function applyPendingHostUpdate({pluginDir,dataDir}={}){
   for(const name of fs.readdirSync(directory)){const file=path.join(directory,name),rel=relative?relative+'/'+name:name,stat=fs.lstatSync(file);if(stat.isSymbolicLink())throw Error('Linked update file');if(stat.isDirectory())verify(file,rel);else{if(!expected.has(rel)||DIGEST(fs.readFileSync(file))!==expected.get(rel))throw Error('Staged file mismatch');expected.delete(rel);}}
  }
  verify(plan.stage);if(expected.size)throw Error('Staged files missing');
- fs.renameSync(root,plan.backup);
- try{fs.renameSync(plan.stage,root);}catch(error){fs.renameSync(plan.backup,root);throw error;}
+ renameRetrySync(root,plan.backup);
+ try{renameRetrySync(plan.stage,root);}catch(error){renameRetrySync(plan.backup,root);throw error;}
  fs.unlinkSync(file);return {applied:true,version:plan.version,backup:relocateBackup(plan.backup,dataDir,plan.oldVersion)};
 }
 function readPendingHostUpdateStatus({dataDir,currentVersion=''}={}){

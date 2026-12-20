@@ -23,15 +23,30 @@ export function setHostNetworkSettings(store, patch) {
   validateHostProxySettings({ ...store.get(), ...patch });
   return store.set(patch);
 }
-export function prepareHostNetwork({ apiVersion, dataDir, commandLine, env = process.env, initialSettings = {} }) {
+export function prepareHostNetwork({ apiVersion, dataDir, commandLine, env = process.env, initialSettings = {}, fallbackOnUnsupportedProxy = false }) {
   if (apiVersion !== 1 || !path.isAbsolute(dataDir)) throw Error('Invalid host network contract');
   const store = createSettingsStore(dataDir);
   const file = path.join(dataDir, 'settings.json');
   if (!fs.existsSync(file) && Object.keys(initialSettings).length) {
     const allowed = ['proxyEnabled', 'proxyUrl', 'proxyBypass', 'proxyForceHttp1', 'language'];
-    setHostNetworkSettings(store, Object.fromEntries(Object.entries(initialSettings).filter(([key]) => allowed.includes(key))));
+    const filtered = Object.fromEntries(Object.entries(initialSettings).filter(([key]) => allowed.includes(key)));
+    try {
+      setHostNetworkSettings(store, filtered);
+    } catch (error) {
+      if (!fallbackOnUnsupportedProxy) throw error;
+      console.warn('[native-companions] Ignoring unsupported initial proxy settings:', error?.message || error);
+      setHostNetworkSettings(store, { ...filtered, proxyEnabled: false, proxyUrl: '' });
+    }
   }
-  const spec = validateHostProxySettings(store.get());
+  let spec;
+  try {
+    spec = validateHostProxySettings(store.get());
+  } catch (error) {
+    if (!fallbackOnUnsupportedProxy) throw error;
+    console.warn('[native-companions] Disabling unsupported persisted host proxy settings:', error?.message || error);
+    store.set({ proxyEnabled: false, proxyUrl: '' });
+    spec = validateHostProxySettings(store.get());
+  }
   for (const key of Object.keys(env)) if (/^AGY_POWERTOOLS_PROXY_SPEC$/i.test(key)) delete env[key];
   for (const name of ['proxy-server', 'proxy-bypass-list', 'proxy-pac-url', 'no-proxy-server']) commandLine.removeSwitch(name);
   const args = chromiumProxyArgs(spec);

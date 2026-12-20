@@ -1772,3 +1772,175 @@ test('host detectLocalProviders uses userHome and completed intent prediction re
   assert.equal(predictOpts.dataDir, dataDir);
   assert.equal(predictOpts.home, home);
 });
+
+test('prepareHostNetwork falls back to direct connection when initialSettings has unsupported proxy', async t => {
+  const { prepareHostNetwork } = await import('../api/network.mjs');
+  for (const badProxy of ['socks5://127.0.0.1:1080', 'http://user:pass@127.0.0.1:7890', '']) {
+    const dataDir = mkdtempSync(join(tmpdir(), 'agy-host-net-fallback-'));
+    t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+    const switches = new Map();
+    const commandLine = {
+      removeSwitch(name) { switches.delete(name); },
+      appendSwitch(name, value) { switches.set(name, value); },
+      getSwitchValue(name) { return switches.get(name) || ''; }
+    };
+    const env = {};
+    const net = prepareHostNetwork({
+      apiVersion: 1,
+      dataDir,
+      commandLine,
+      env,
+      initialSettings: { proxyEnabled: true, proxyUrl: badProxy, language: 'zh-CN' },
+      fallbackOnUnsupportedProxy: true
+    });
+    assert.deepEqual(net.browserProxy, { mode: 'direct' });
+    const saved = createSettingsStore(dataDir).get();
+    assert.equal(saved.proxyEnabled, false);
+    assert.equal(saved.proxyUrl, '');
+    assert.equal(saved.language, 'zh-CN');
+  }
+  const persistedDir = mkdtempSync(join(tmpdir(), 'agy-host-net-persisted-'));
+  t.after(() => rmSync(persistedDir, { recursive: true, force: true }));
+  writeFileSync(join(persistedDir, 'settings.json'), JSON.stringify({ proxyEnabled: true, proxyUrl: 'socks5://127.0.0.1:1080', language: 'zh-CN' }));
+  const persistedSwitches = new Map();
+  const persistedNet = prepareHostNetwork({
+    apiVersion: 1,
+    dataDir: persistedDir,
+    commandLine: {
+      removeSwitch(name) { persistedSwitches.delete(name); },
+      appendSwitch(name, value) { persistedSwitches.set(name, value); },
+      getSwitchValue(name) { return persistedSwitches.get(name) || ''; }
+    },
+    env: {},
+    fallbackOnUnsupportedProxy: true
+  });
+  assert.deepEqual(persistedNet.browserProxy, { mode: 'direct' });
+  assert.equal(createSettingsStore(persistedDir).get().proxyEnabled, false);
+});
+
+test('host settings.import skips managed settings and unsupported proxy values while applying portable keys', async t => {
+  const { runInNewContext } = await import('node:vm');
+  const { setHostNetworkSettings } = await import('../api/network.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'agy-host-import-managed-'));
+  const dataDir = join(root, 'data'), home = join(root, 'home');
+  mkdirSync(dataDir, { recursive: true }); mkdirSync(home, { recursive: true });
+  const portFile = join(root, 'DevToolsActivePort'); writeFileSync(portFile, '54997');
+  const origin = 'https://127.0.0.1:54997';
+  const target = { id: 'hub', type: 'page', url: origin, title: 'Antigravity', webSocketDebuggerUrl: 'ws://127.0.0.1:54997/hub' };
+  t.mock.method(globalThis, 'fetch', async () => ({ json: async () => [target] }));
+  const raw = createSettingsStore(dataDir);
+  const managed = { macAutoRelaunch: false, autoCheckUpdates: false, autoInstallUpdates: false, updateChannel: 'beta' };
+  const constrain = v => ({ ...v, ...managed });
+  const settings = {
+    get: () => constrain(raw.get()),
+    peek: () => constrain(raw.peek()),
+    set(patch) {
+      for (const [key, value] of Object.entries(patch || {})) {
+        if (Object.hasOwn(managed, key) && value !== managed[key]) throw Error(`${key} is managed by the host`);
+      }
+      return constrain(setHostNetworkSettings(raw, { ...patch, ...managed }));
+    },
+    reset() { raw.reset(); return this.set(managed); }
+  };
+  let receive; const replies = new Map();
+  const runtime = startNativeIntegration({
+    dataDir, home, userHome: home, portFile, env: {}, wsl: false, completedTurnRetryDelays: [],
+    settings, hostManagedSettings: Object.keys(managed),
+    parseSessionData: () => ({ turns: [] }), onStatus() {}, discover: async () => [],
+    connect: async () => ({ socket: { addEventListener() {}, close() {} }, onEvent(fn) { receive = fn; },
+      async send(method, params = {}) {
+        if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } };
+        if (method === 'Runtime.enable') await receive({ method: 'Runtime.executionContextCreated', params: { context: { id: 1, origin, auxData: { isDefault: true, frameId: 'frame' } } } });
+        if (method === 'Runtime.evaluate' && params.expression.includes('const isHub=')) return { result: { value: { isHub: true, ua: 'Antigravity/2.42.0' } } };
+        if (method === 'Runtime.evaluate' && params.expression.startsWith('globalThis.__agyPowertoolsReceive?.(')) runInNewContext(params.expression, { __agyPowertoolsReceive: (id, value) => replies.set(id, value) });
+        return { result: { value: false } };
+      }
+    })
+  });
+  t.after(async () => { await runtime(); rmSync(root, { recursive: true, force: true }); });
+  await runtime.ready;
+  await receive({
+    method: 'Runtime.bindingCalled',
+    params: {
+      name: '__agyPowertoolsHost',
+      executionContextId: 1,
+      payload: JSON.stringify({
+        id: 1,
+        method: 'settings.import',
+        payload: {
+          format: 'agy-powertools-settings',
+          schemaVersion: 1,
+          settings: {
+            autoCheckUpdates: true,
+            updateChannel: 'stable',
+            macAutoRelaunch: true,
+            proxyEnabled: true,
+            proxyUrl: 'socks5://127.0.0.1:1080',
+            compact: false
+          }
+        }
+      })
+    }
+  });
+  const reply = replies.get(1);
+  assert.ok(reply && !reply.error, JSON.stringify(reply));
+  assert.equal(reply.settings.compact, false);
+  assert.equal(reply.settings.updateChannel, 'beta');
+  assert.equal(reply.settings.autoCheckUpdates, false);
+  assert.equal(reply.settings.macAutoRelaunch, false);
+  assert.equal(reply.settings.proxyEnabled, false);
+  assert.ok(reply.importedKeys.includes('compact'));
+  for (const skipped of ['autoCheckUpdates', 'updateChannel', 'macAutoRelaunch', 'proxyEnabled', 'proxyUrl']) {
+    assert.ok(reply.skippedKeys.includes(skipped), `Expected ${skipped} in skippedKeys: ${JSON.stringify(reply.skippedKeys)}`);
+  }
+});
+
+test('WebDAV sync ignores host-managed settings keys without rolling back', async t => {
+  const { createWebdavSync } = await import('../lib/webdav-sync.mjs');
+  const { encodeWebdavSnapshot, portableSettings } = await import('../lib/webdav-snapshot.mjs');
+  const { setHostNetworkSettings } = await import('../api/network.mjs');
+  const { DEFAULT_SETTINGS } = await import('../lib/settings.mjs');
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-host-webdav-managed-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const raw = createSettingsStore(dataDir);
+  const managed = { macAutoRelaunch: false, autoCheckUpdates: false, autoInstallUpdates: false, updateChannel: 'beta', accountSwitcher: false };
+  raw.set({ webdavEnabled: true, webdavUrl: 'https://dav.example.invalid/dav/', webdavUsername: 'u', webdavSyncSettings: true, webdavSyncThemes: false, webdavSyncI18n: false, webdavSyncAccountMeta: false, updateChannel: 'beta', autoCheckUpdates: false, accountSwitcher: false, compact: true });
+  const constrain = v => ({ ...v, ...managed });
+  const settings = {
+    get: () => constrain(raw.get()),
+    peek: () => constrain(raw.peek()),
+    set(patch) {
+      for (const [key, value] of Object.entries(patch || {})) {
+        if (Object.hasOwn(managed, key) && value !== managed[key]) throw Error(`${key} is managed by the host`);
+      }
+      return constrain(setHostNetworkSettings(raw, { ...patch, ...managed }));
+    }
+  };
+  const remoteSettings = { ...portableSettings(DEFAULT_SETTINGS), accountSwitcher: true, compact: false };
+  const snapshot = encodeWebdavSnapshot({ settings: remoteSettings });
+  const file = `agy-v1-${snapshot.fingerprint}-remote.json.gz`;
+  const fetchImpl = async (url, init = {}) => {
+    const method = (init.method || 'GET').toUpperCase();
+    if (method === 'PROPFIND') {
+      return new Response(`<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/agy-powertools/${file}</d:href><d:propstat><d:prop><d:getcontentlength>${snapshot.bytes.length}</d:getcontentlength></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>`, { status: 207, headers: { 'content-type': 'application/xml' } });
+    }
+    return new Response(snapshot.bytes, { status: 200, headers: { 'content-type': 'application/gzip' } });
+  };
+  const sync = createWebdavSync({
+    dataDir,
+    settings,
+    accounts: { readSyncMetadata: () => [], writeSyncMetadata() {} },
+    keyring: { read: async () => 'pw', write: async () => {}, delete: async () => {}, present: async () => true },
+    fetchImpl,
+    ignoredSettingsKeys: Object.keys(managed)
+  });
+  const listed = await sync.dispatch('list', {}, 'owner');
+  assert.equal(listed.snapshots.length, 1);
+  const preview = await sync.dispatch('preview', { file }, 'owner');
+  assert.ok(!preview.modes.merge.diff.settings.includes('accountSwitcher'));
+  assert.ok(preview.modes.merge.diff.settings.includes('compact'));
+  const applied = await sync.dispatch('apply', { file, previewToken: preview.previewToken, mode: 'merge' }, 'owner');
+  assert.equal(applied.restored, true);
+  assert.equal(settings.get().compact, false);
+  assert.equal(settings.get().accountSwitcher, false);
+});

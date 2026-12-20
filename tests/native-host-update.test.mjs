@@ -139,3 +139,46 @@ test('installed native.3 updater can select compatible beta fork prerelease', as
   assert.equal(result.version, version);
   assert.equal(result.canInstall, true);
 });
+
+test('acquireUpdateLock treats EPERM as alive and reclaims lock after staleMs', t => {
+  const dataDir = folder(t);
+  const lockFile = path.join(dataDir, 'native-update.lock');
+  t.mock.method(process, 'kill', () => {
+    const err = new Error('Operation not permitted');
+    err.code = 'EPERM';
+    throw err;
+  });
+  let clock = 1_000;
+  const first = updates.acquireUpdateLock(dataDir, { pid: 22222, now: () => clock, staleMs: 5_000 });
+  assert.throws(
+    () => updates.acquireUpdateLock(dataDir, { pid: 33333, now: () => clock + 1_000, staleMs: 5_000 }),
+    /Another update/
+  );
+  const second = updates.acquireUpdateLock(dataDir, { pid: 33333, now: () => clock + 5_001, staleMs: 5_000 });
+  first();
+  assert.equal(JSON.parse(fs.readFileSync(lockFile, 'utf8')).pid, 33333);
+  second();
+  assert.equal(fs.existsSync(lockFile), false);
+});
+
+test('applyPendingHostUpdate retries transient EPERM during Windows promotion rename', async t => {
+  const dir = folder(t), pluginsDir = path.join(dir, 'plugins'), target = path.join(pluginsDir, 'agy-powertools'), dataDir = path.join(dir, 'data');
+  writePackage(collectPackage(root), target);
+  const next = release(newer());
+  await updates.stageHostUpdate({ pluginDir: target, dataDir, expectedVersion: next.info.version, checkRelease: async () => next.info, fetcher: async () => new Response(next.bytes) });
+  const originalRename = fs.renameSync;
+  let injected = false;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (!injected && path.resolve(from) === path.resolve(target)) {
+      injected = true;
+      const err = new Error('EPERM: operation not permitted, rename');
+      err.code = 'EPERM';
+      throw err;
+    }
+    return originalRename(from, to);
+  });
+  const applied = updates.applyPendingHostUpdate({ pluginDir: target, dataDir });
+  assert.equal(injected, true);
+  assert.equal(applied.applied, true);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(target, 'plugin.json'), 'utf8')).version, next.info.version);
+});
