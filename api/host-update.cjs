@@ -70,6 +70,32 @@ async function stageHostUpdate({pluginDir,dataDir,expectedVersion,restart,fetche
   return {ok:true,status:'completed',version:bundle.version,restartRequired:true};
  }finally{releaseLock();if(stage)fs.rmSync(stage,{recursive:true,force:true});}
 }
+function relocateBackup(backupPath,dataDir,oldVersion){
+ let dest,created=false;
+ try{
+  const backupsDir=path.join(path.resolve(dataDir),'backups');
+  fs.mkdirSync(backupsDir,{recursive:true,mode:0o700});
+  if(fs.lstatSync(backupsDir).isSymbolicLink())return backupPath;
+  const suffix=path.basename(backupPath).replace(/^\.powertools-native-backup-/,'');
+  const safeVer=String(oldVersion||'previous').replace(/[^a-zA-Z0-9._-]/g,'_');
+  dest=path.join(backupsDir,'agy-powertools-'+safeVer+'-'+suffix);
+  try{
+   fs.renameSync(backupPath,dest);
+   return dest;
+  }catch(error){
+   if(error?.code!=='EXDEV')throw error;
+   if(fs.existsSync(dest))return backupPath;
+   created=true;
+   fs.cpSync(backupPath,dest,{recursive:true,force:false,errorOnExist:true});
+   if(!fs.existsSync(path.join(dest,'plugin.json')))throw Error('Backup copy incomplete');
+   fs.rmSync(backupPath,{recursive:true,force:true});
+   return dest;
+  }
+ }catch{
+  if(created&&dest)try{fs.rmSync(dest,{recursive:true,force:true});}catch{}
+  return backupPath;
+ }
+}
 function applyPendingHostUpdate({pluginDir,dataDir}={}){
  const file=pendingFile(dataDir);if(!fs.existsSync(file))return {applied:false};
  const plan=JSON.parse(fs.readFileSync(file,'utf8'));const root=path.resolve(pluginDir);
@@ -86,7 +112,7 @@ function applyPendingHostUpdate({pluginDir,dataDir}={}){
  verify(plan.stage);if(expected.size)throw Error('Staged files missing');
  fs.renameSync(root,plan.backup);
  try{fs.renameSync(plan.stage,root);}catch(error){fs.renameSync(plan.backup,root);throw error;}
- fs.unlinkSync(file);return {applied:true,version:plan.version,backup:plan.backup};
+ fs.unlinkSync(file);return {applied:true,version:plan.version,backup:relocateBackup(plan.backup,dataDir,plan.oldVersion)};
 }
 function readPendingHostUpdateStatus({dataDir,currentVersion=''}={}){
  try{

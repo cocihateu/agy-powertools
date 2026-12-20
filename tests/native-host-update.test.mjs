@@ -70,14 +70,28 @@ test('compatible update list excludes plain upstream releases in the fork', asyn
   const result = await checkForUpdates({ currentVersion: '2.19.16-native.1', project: projectInfo(), fetcher: async url => { fetched = url; return Response.json([{ tag_name: 'v99.0.0', assets: [] }, { tag_name: 'v2.19.16-native.2', prerelease: true, assets: [{ name: 'agy-powertools-v2.19.16-native.2.bundle.gz', state: 'uploaded', digest: 'sha256:' + 'a'.repeat(64) }] }]); } });
   assert.match(fetched, /cocihateu\/agy-powertools\/releases\?/); assert.equal(result.version, '2.19.16-native.2'); assert.equal(result.canInstall, true);
 });
-test('manual fork update stages verified files, requests own host restart, promotes on next startup and keeps backup', async t => {
-  const dir = folder(t), target = path.join(dir, 'agy-powertools'), dataDir = path.join(dir, 'data');
+test('manual fork update stages verified files, requests own host restart, promotes on next startup and moves backup out of plugins dir', async t => {
+  const dir = folder(t), pluginsDir = path.join(dir, 'plugins'), target = path.join(pluginsDir, 'agy-powertools'), dataDir = path.join(dir, 'data');
   writePackage(collectPackage(root), target); const before = fs.readFileSync(path.join(target, 'plugin.json'), 'utf8'); const next = release(newer()); let restarts = 0;
   const result = await updates.stageHostUpdate({ pluginDir: target, dataDir, expectedVersion: next.info.version, checkRelease: async options => { assert.equal(options.project.githubUrl, repository); return next.info; }, fetcher: async () => new Response(next.bytes), restart: () => { restarts++; } });
   assert.equal(result.restartRequired, true); assert.equal(restarts, 1); assert.equal(fs.readFileSync(path.join(target, 'plugin.json'), 'utf8'), before);
   const applied = updates.applyPendingHostUpdate({ pluginDir: target, dataDir }); assert.equal(applied.applied, true);
   assert.equal(JSON.parse(fs.readFileSync(path.join(target, 'plugin.json'))).version, next.info.version); assert.equal(fs.readFileSync(path.join(applied.backup, 'plugin.json'), 'utf8'), before);
+  assert.equal(path.dirname(applied.backup), path.join(dataDir, 'backups'));
+  assert.deepEqual(fs.readdirSync(pluginsDir), ['agy-powertools']);
   assert.equal(updates.applyPendingHostUpdate({ pluginDir: target, dataDir }).applied, false);
+});
+test('promotion succeeds and retains original backup when dataDir/backups is blocked', async t => {
+  const dir = folder(t), pluginsDir = path.join(dir, 'plugins'), target = path.join(pluginsDir, 'agy-powertools'), dataDir = path.join(dir, 'data');
+  writePackage(collectPackage(root), target); const before = fs.readFileSync(path.join(target, 'plugin.json'), 'utf8'); const next = release(newer());
+  await updates.stageHostUpdate({ pluginDir: target, dataDir, expectedVersion: next.info.version, checkRelease: async () => next.info, fetcher: async () => new Response(next.bytes) });
+  const plan = JSON.parse(fs.readFileSync(path.join(dataDir, 'pending-native-update.json'), 'utf8'));
+  fs.writeFileSync(path.join(dataDir, 'backups'), 'not-a-directory');
+  const applied = updates.applyPendingHostUpdate({ pluginDir: target, dataDir });
+  assert.equal(applied.applied, true);
+  assert.equal(applied.backup, plan.backup);
+  assert.equal(fs.readFileSync(path.join(applied.backup, 'plugin.json'), 'utf8'), before);
+  assert.equal(fs.existsSync(path.join(dataDir, 'pending-native-update.json')), false);
 });
 test('upstream asset URL, checksum mismatch and staged tampering cannot replace installation', async t => {
   const dir = folder(t), target = path.join(dir, 'agy-powertools'), dataDir = path.join(dir, 'data'); writePackage(collectPackage(root), target); const before = fs.readFileSync(path.join(target, 'plugin.json'), 'utf8'); const next = release(newer());
