@@ -327,6 +327,18 @@ The extensions below are maintained and published independently by community aut
 
 ## Changelog
 
+### v2.21.0-beta.16
+
+**Features**
+- **layout** Center the conversation and composer within the remaining width whenever the right Overview panel opens in wide windows (on by default, toggleable in Settings) (PR #760)
+- **sidebar** Add an opt-in confirmation dialog before archiving conversations or projects (off by default, focusing Cancel by default to prevent accidental archiving) (PR #768)
+- **motion** Enable the animation frame rate limit setting on Windows and Linux (default 0 follows display refresh rate) (PR #766)
+- **plugins** Add Delete Guard (two-layer delete guard for Turbo mode, currently Windows x64) to the community companion extension directory (PR #773)
+
+**Bug Fixes**
+- **pricing** Harden Google AI Studio pricing page parsing by filtering non-chat models and stripping inline storage prices (PR #765)
+- **webdav** Fix saving WebDAV passwords under WSL so it uses Windows Credential Manager instead of failing (#767, PR #769)
+
 ### v2.21.0-beta.15
 
 **Bug Fixes**
@@ -359,6 +371,9 @@ The extensions below are maintained and published independently by community aut
 - **wsl** Fix WSL drive mount parsing misreading drive roots when no option delimiter follows (PR #737)
 - **update** Fix version comparisons treating invalid version strings as valid ordering matches (PR #736)
 
+<details>
+<summary>v2.21.0-beta.13 / v2.20.0</summary>
+
 ### v2.21.0-beta.13
 
 **Features**
@@ -378,9 +393,6 @@ The extensions below are maintained and published independently by community aut
 - **composer** Allow auto-attaching pasted text up to 1 MB as a `.txt` attachment in SSH remote windows (#713, PR #716)
 - **proxy** Support multi-wildcard `*.` and leading-dot domain patterns in proxy bypass rules (PR #699)
 - **plugins** Separate single-turn latest context usage from cumulative session totals for companion extensions (#697, PR #698)
-
-<details>
-<summary>v2.21.0-beta.12 / v2.20.0</summary>
 
 ### v2.21.0-beta.12
 

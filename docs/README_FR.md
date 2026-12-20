@@ -327,6 +327,18 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 
 ## Historique des versions
 
+### v2.21.0-beta.16
+
+**Nouveautés**
+- **layout** Centrage automatique de la conversation et de la zone de saisie dans l'espace restant lorsque le panneau Aperçu s'ouvre dans une fenêtre large (activé par défaut, désactivable dans les paramètres) (PR #760)
+- **sidebar** Ajout d'une boîte de dialogue de confirmation avant l'archivage d'une conversation ou d'un projet (désactivée par défaut, focus par défaut sur Annuler) (PR #768)
+- **motion** Activation du réglage de limite de fréquence d'images d'animation sur Windows et Linux (0 par défaut suit le taux de rafraîchissement) (PR #766)
+- **plugins** Ajout de Delete Guard (protection à deux niveaux contre la suppression en mode Turbo, actuellement Windows x64) au catalogue d'extensions compagnon (PR #773)
+
+**Corrections**
+- **pricing** Amélioration de l'analyse de la page tarifaire Google AI Studio en filtrant les modèles hors chat et les tarifs de stockage en ligne (PR #765)
+- **webdav** Correction de l'enregistrement du mot de passe WebDAV sous WSL afin d'utiliser le Gestionnaire d'informations d'identification Windows (#767, PR #769)
+
 ### v2.21.0-beta.15
 
 **Corrections**
@@ -359,6 +371,9 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 - **wsl** Correction de l'analyse des points de montage WSL sans séparateur d'options après la racine du lecteur (PR #737)
 - **update** Correction des comparaisons de versions pour ne plus valider les chaînes invalides (PR #736)
 
+<details>
+<summary>v2.21.0-beta.13 / v2.20.0</summary>
+
 ### v2.21.0-beta.13
 
 **Nouveautés**
@@ -378,9 +393,6 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 - **composer** Autoriser la mise en pièce jointe `.txt` automatique des textes collés jusqu’à 1 Mo dans les fenêtres SSH distantes (#713, PR #716)
 - **proxy** Prendre en charge les règles de contournement proxy multi-jokers `*.` et les domaines commençant par un point (PR #699)
 - **plugins** Séparer l’utilisation de contexte du dernier tour du cumul de session pour les extensions compagnon (#697, PR #698)
-
-<details>
-<summary>v2.21.0-beta.12 / v2.20.0</summary>
 
 ### v2.21.0-beta.12
 

@@ -113,7 +113,7 @@ test('native panels read boot pricing before the dashboard loads and refreshed r
   const boot = nativeSource(origin, [], { dataDir });
   const bootRates = boot.match(/^globalThis\.__agyInitialPricingRates=(.+);$/m)?.[1];
   p.context.__agyInitialPricingRates = JSON.parse(bootRates);
-  const refreshedRates = [{ model: 'gemini-4-carbon', input: 5, cache: 0.25, output: 25 }];
+  const refreshedRates = [{ model: 'gemini-carbon', input: 5, cache: 0.25, output: 25 }];
   let env;
   p.context.__agyPanels = value => { env = value; return { dispose() {} }; };
   p.context.__agyNativeAdapter.installPage = () => true;
@@ -125,7 +125,7 @@ test('native panels read boot pricing before the dashboard loads and refreshed r
   vm.runInContext(source, p.context);
   t.after(() => p.context.__agyPowertools.dispose());
   // Boot pricing already reflects Carbon's 3x Antigravity quota price.
-  assert.equal(env.rates().find(rate => rate.model === 'gemini-4-carbon').input, 12);
+  assert.equal(env.rates().find(rate => rate.model === 'gemini-carbon').input, 12);
   await env.loadDashboard(false, { refreshQuota: false });
   assert.deepEqual(env.rates(), refreshedRates);
 });
@@ -9501,11 +9501,11 @@ test('MultiDeviceSyncSection skips loadSyncStatus while disabled, loads on deman
         return [collectText(model).trim(), collectText(count).trim()];
       }).sort();
     };
-    assert.deepEqual(modelRows(), [['gemini-4-argon', '1'], ['gemini-4-carbon', '1'], ['gemini-4-neon', '1']]);
+    assert.deepEqual(modelRows(), [['gemini-argon', '1'], ['gemini-carbon', '1'], ['gemini-neon', '1']]);
 
     ovTree = renderOverview();
     findByTestId(ovTree, 'agy-overview-account-filter-user@example.com').props.onClick();
-    assert.deepEqual(modelRows(), [['gemini-4-carbon', '1']]);
+    assert.deepEqual(modelRows(), [['gemini-carbon', '1']]);
   });
 
   await t.test('Overview defaults to All accounts when syncSharedQuotaPool is enabled with multiple accounts and still allows manual single-account selection (#237)', () => {
@@ -9531,27 +9531,27 @@ test('MultiDeviceSyncSection skips loadSyncStatus while disabled, loads on deman
     ovTree = renderOverview();
     assert.equal(findByTestId(ovTree, 'agy-overview-account-filter-user@example.com').props.selected, true);
     assert.equal(findByTestId(ovTree, 'agy-overview-account-filter-all').props.selected, false);
-    assert.deepEqual(modelRows(), [['gemini-4-carbon', '1']]);
+    assert.deepEqual(modelRows(), [['gemini-carbon', '1']]);
 
     // Toggling syncSharedQuotaPool: true before manual pick switches default to 'all'
     opts = { ...opts, syncSharedQuotaPool: true };
     ovTree = renderOverview();
     ovTree = renderOverview();
     assert.equal(findByTestId(ovTree, 'agy-overview-account-filter-all').props.selected, true);
-    assert.deepEqual(modelRows(), [['gemini-4-argon', '1'], ['gemini-4-carbon', '1'], ['gemini-4-neon', '1']]);
+    assert.deepEqual(modelRows(), [['gemini-argon', '1'], ['gemini-carbon', '1'], ['gemini-neon', '1']]);
 
     // Fresh mount with syncSharedQuotaPool: true -> immediately defaults to 'all'
     clearOverviewHooks();
     ovTree = renderOverview();
     assert.equal(findByTestId(ovTree, 'agy-overview-account-filter-all').props.selected, true);
-    assert.deepEqual(modelRows(), [['gemini-4-argon', '1'], ['gemini-4-carbon', '1'], ['gemini-4-neon', '1']]);
+    assert.deepEqual(modelRows(), [['gemini-argon', '1'], ['gemini-carbon', '1'], ['gemini-neon', '1']]);
 
     // User can still manually pick a single email at any time and manual selection persists across re-renders
     findByTestId(ovTree, 'agy-overview-account-filter-user@example.com').props.onClick();
     ovTree = renderOverview();
     assert.equal(findByTestId(ovTree, 'agy-overview-account-filter-user@example.com').props.selected, true);
     assert.equal(findByTestId(ovTree, 'agy-overview-account-filter-all').props.selected, false);
-    assert.deepEqual(modelRows(), [['gemini-4-carbon', '1']]);
+    assert.deepEqual(modelRows(), [['gemini-carbon', '1']]);
   });
 
   panels.dispose();
@@ -17514,8 +17514,8 @@ test('Issue #264 composer popovers: context children accordion, TTFT quantiles, 
     costUsd: 0.45,
     cacheSavingsUsd: 1.5,
     modelBreakdown: [
-      { id: 'gemini-4-neon', modelName: 'Gemini 4 Neon (High)', shortName: 'Neon', requestCount: 3, totalTokens: 180000, avgTps: 112.4, costUsd: 0.35 },
-      { id: 'gemini-4-hydrogen', modelName: 'Gemini 4 Hydrogen (High)', shortName: 'Hydrogen', requestCount: 2, totalTokens: 64000, avgTps: 168.0, costUsd: 0.1 }
+      { id: 'gemini-neon', modelName: 'Gemini 4 Neon (High)', shortName: 'Neon', requestCount: 3, totalTokens: 180000, avgTps: 112.4, costUsd: 0.35 },
+      { id: 'gemini-hydrogen', modelName: 'Gemini 4 Hydrogen (High)', shortName: 'Hydrogen', requestCount: 2, totalTokens: 64000, avgTps: 168.0, costUsd: 0.1 }
     ],
     contextWindow: {
       usedTokens: 120000,
@@ -17714,9 +17714,9 @@ test('Issue #264 composer popovers: context children accordion, TTFT quantiles, 
   const modelsText = collectText(modelsList);
   assert.ok(modelsText.includes('Neon') && modelsText.includes('$0.35'));
   assert.ok(modelsText.includes('Hydrogen') && modelsText.includes('$0.10'));
-  const neonRow = findAll(modelsList, n => n.props?.['data-testid'] === 'agy-stats-model-row-gemini-4-neon')[0];
+  const neonRow = findAll(modelsList, n => n.props?.['data-testid'] === 'agy-stats-model-row-gemini-neon')[0];
   assert.ok(neonRow.props['data-pt-tip'].includes('3 次请求') && neonRow.props['data-pt-tip'].includes('180.0k') && neonRow.props['data-pt-tip'].includes('112.4 tok/s'));
-  const hydroRow = findAll(modelsList, n => n.props?.['data-testid'] === 'agy-stats-model-row-gemini-4-hydrogen')[0];
+  const hydroRow = findAll(modelsList, n => n.props?.['data-testid'] === 'agy-stats-model-row-gemini-hydrogen')[0];
   assert.ok(hydroRow.props['data-pt-tip'].includes('2 次请求') && hydroRow.props['data-pt-tip'].includes('64.0k') && hydroRow.props['data-pt-tip'].includes('168 tok/s'));
 
   // Sparkline detail bar is ALWAYS mounted (idle shows latest point #2 -> zero height jump!) with output+TTFT on left and mode+retries on right
@@ -23398,4 +23398,311 @@ test('official Antigravity Chinese Worked for labels ("处理用时" / "已工�
   await new Promise(resolve => setTimeout(resolve, 40));
   assert.equal(labelSpan.textContent, '用时 42秒');
   p.context.__agyPowertools.dispose();
+});
+
+test('centerConversationWithOverview defaults on, measures each pane gutter width dynamically without repeated steady-state reflows, and cleans up on toggle/dispose', async () => {
+  const p = page(true);
+  const settings = { enabled: true };
+  p.context.__agyInitialSettings = settings;
+
+  const props = new Map();
+  const makeStyle = () => ({
+    setProperty(k, v) { props.set(k, v); },
+    removeProperty(k) { props.delete(k); },
+    getPropertyValue(k) { return props.get(k) || ''; }
+  });
+  let hostWidth = 1600;
+  let gutterWidth = 320;
+  let gutterRightInset = 8;
+  let endingStyle = false;
+  let rectReads = 0;
+  const gutter = {
+    getAttribute(name) { return name === 'data-testid' ? 'overview-panel-host-gutter' : null; },
+    hasAttribute(name) { return name === 'data-ending-style' ? endingStyle : false; },
+    getBoundingClientRect() {
+      rectReads += 1;
+      const right = hostWidth - gutterRightInset;
+      return { left: right - gutterWidth, right, width: gutterWidth, top: 0, bottom: 800, height: 800 };
+    }
+  };
+  const host = {
+    children: [gutter],
+    style: makeStyle(),
+    getBoundingClientRect() {
+      rectReads += 1;
+      return { left: 0, right: hostWidth, width: hostWidth, top: 0, bottom: 800, height: 800 };
+    }
+  };
+  const splitHostProps = new Map();
+  const splitHost = {
+    children: [],
+    style: {
+      setProperty(k, v) { splitHostProps.set(k, v); },
+      removeProperty(k) { splitHostProps.delete(k); },
+      getPropertyValue(k) { return splitHostProps.get(k) || ''; }
+    },
+    getBoundingClientRect() { return { left: 0, right: 900, width: 900, top: 0, bottom: 800, height: 800 }; }
+  };
+
+  const origQsa = p.document.querySelectorAll.bind(p.document);
+  p.document.querySelectorAll = sel => (
+    sel === '[data-testid="overview-panel-host"]' ? [host, splitHost] : origQsa(sel)
+  );
+
+  let resizeCallback = null;
+  let disconnected = 0;
+  const observed = new Set();
+  p.context.ResizeObserver = class MockResizeObserver {
+    constructor(cb) { resizeCallback = cb; }
+    observe(node) { observed.add(node); }
+    unobserve(node) { observed.delete(node); }
+    disconnect() { observed.clear(); disconnected += 1; }
+  };
+
+  let change;
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyPanels = env => { change = env.change; return { Page: () => null, Sidebar: () => null, dispose() {} }; };
+  p.context.__agyPowertoolsHost = raw => {
+    const { id, method, settings: patch } = JSON.parse(raw);
+    if (method === 'settings.set') Object.assign(settings, patch);
+    queueMicrotask(() => p.context.__agyPowertoolsReceive?.(id, { ...settings }));
+  };
+  vm.runInContext(source, p.context);
+  await new Promise(resolve => setImmediate(resolve));
+
+  const styleNode = p.nodes.find(n => 'agyDensityStyle' in (n.dataset || {}));
+  assert.match(styleNode?.textContent || '', /html\[data-agy-center-conversation\]/);
+  assert.match(styleNode?.textContent || '', /padding-right:var\(--agy-overview-gutter-reserve, 0px\)!important/);
+  assert.doesNotMatch(styleNode?.textContent || '', /padding-right:336px/);
+
+  // On by default: dynamically computes 320 + 8*2 = 336px on the pane with gutter; split pane stays untouched
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-center-conversation'), true);
+  assert.equal(props.get('--agy-overview-gutter-reserve'), '336px');
+  assert.equal(splitHostProps.get('--agy-overview-gutter-reserve'), undefined);
+  assert.equal(observed.has(host), true);
+  assert.equal(observed.has(gutter), true);
+
+  // Repeated steady-state mounts skip redundant getBoundingClientRect reads while ResizeObserver tracks the same nodes
+  const readsAfterInitial = rectReads;
+  p.context.__agyPowertools.syncSettings({});
+  assert.equal(rectReads, readsAfterInitial);
+
+  // Resize gutter dynamically (e.g. client changes panel width or zoom changes geometry)
+  gutterWidth = 360;
+  gutterRightInset = 12;
+  resizeCallback?.();
+  assert.equal(props.get('--agy-overview-gutter-reserve'), '384px');
+
+  // Panel animating out clears reserve immediately
+  endingStyle = true;
+  resizeCallback?.();
+  assert.equal(props.get('--agy-overview-gutter-reserve'), undefined);
+  endingStyle = false;
+  await change({ centerConversationWithOverview: true });
+  assert.equal(props.get('--agy-overview-gutter-reserve'), '384px');
+
+  // Turning off cleans up attribute, CSS variable, and ResizeObserver
+  await change({ centerConversationWithOverview: false });
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-center-conversation'), false);
+  assert.equal(props.get('--agy-overview-gutter-reserve'), undefined);
+  assert.equal(observed.size, 0);
+  assert.ok(disconnected >= 1);
+
+  // Re-enable then dispose cleans everything up
+  await change({ centerConversationWithOverview: true });
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-center-conversation'), true);
+  assert.equal(props.get('--agy-overview-gutter-reserve'), '384px');
+  p.context.__agyPowertools.dispose();
+  assert.equal(p.document.documentElement.hasAttribute('data-agy-center-conversation'), false);
+  assert.equal(props.get('--agy-overview-gutter-reserve'), undefined);
+  assert.equal(observed.size, 0);
+});
+
+test('confirmArchive guards convActions.handleArchive, extendedMenu, nativeContextMenu (project & conversation), and DOM archive triggers without double dialogs', async () => {
+  const p = page(true);
+  const settings = { enabled: true, confirmArchive: false, localizeHostUi: true, language: 'zh-CN' };
+  p.context.__agyInitialSettings = settings;
+  const docListeners = new Map();
+  const origAdd = p.document.addEventListener.bind(p.document);
+  p.document.addEventListener = (type, fn, opts) => {
+    if (!docListeners.has(type)) docListeners.set(type, new Set());
+    docListeners.get(type).add(fn);
+    return origAdd(type, fn, opts);
+  };
+  const origRemove = p.document.removeEventListener?.bind(p.document);
+  p.document.removeEventListener = (type, fn, opts) => {
+    docListeners.get(type)?.delete(fn);
+    return origRemove?.(type, fn, opts);
+  };
+  p.document.body.appendChild = el => { p.nodes.push(el); return el; };
+
+  const renderedModals = [];
+  p.context.ReactDOM = {
+    createRoot: host => ({
+      render: tree => { renderedModals.push({ host, tree, unmounted: false }); },
+      unmount: () => {
+        const last = [...renderedModals].reverse().find(m => m.host === host);
+        if (last) last.unmounted = true;
+      }
+    })
+  };
+  p.context.React = {
+    createElement: (type, props, ...children) => ({
+      type,
+      props: { ...(props || {}), children: children.length <= 1 ? children[0] : children }
+    }),
+    Fragment: Symbol.for('react.fragment'),
+    useState: init => [typeof init === 'function' ? init() : init, () => {}],
+    useRef: init => ({ current: init }),
+    useEffect: () => {}
+  };
+  p.context.__agyNativeAdapter.wrap = node => node;
+  p.context.dq = () => null;
+  p.context.__agyI18n = { t: s => s, uiText: (zh, en, lang) => (lang === 'en' ? en : zh) };
+
+  const calls = [];
+  const rawConvActions = id => ({
+    handleArchive: () => { calls.push(['convActions.archive', id]); return true; },
+    handleRestore: () => { calls.push(['convActions.restore', id]); return true; }
+  });
+  const rawMenu = (id, opts) => [
+    { id: 'archive', testId: 'conversation-archive-menu-item', label: 'Archive', onClick: () => { calls.push(['menu.archive', id]); opts?.onArchiveClick?.(); } },
+    { id: 'delete', testId: 'conversation-delete-menu-item', label: 'Delete', onClick: () => { calls.push(['menu.delete', id]); } }
+  ];
+  let lastShownNativeItems = null;
+  const rawNativeContextMenu = items => { lastShownNativeItems = items; };
+
+  p.context.__agyScopeHooks = { P0: rawConvActions, lHc: rawMenu, vxb: rawNativeContextMenu };
+  p.context.__agyNativeBindings = { names: { menu: 'lHc', convActions: 'P0', nativeContextMenu: 'vxb' } };
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyNativeAdapter.conversationSummary = id => ({ title: `Chat ${id}` });
+  let change;
+  p.context.__agyPanels = env => { change = env.change; return { Page: () => null, Sidebar: () => null, dispose() {} }; };
+  p.context.__agyPowertoolsHost = raw => {
+    const { id, method, settings: patch } = JSON.parse(raw);
+    if (method === 'settings.set') Object.assign(settings, patch);
+    queueMicrotask(() => p.context.__agyPowertoolsReceive?.(id, { ...settings }));
+  };
+
+  const expand = node => {
+    if (!node || typeof node !== 'object') return node;
+    if (Array.isArray(node)) return node.map(expand);
+    if (typeof node.type === 'function') return expand(node.type(node.props || {}));
+    return { ...node, props: node.props ? { ...node.props, children: expand(node.props.children) } : node.props };
+  };
+  const walk = (node, list = []) => {
+    if (!node || typeof node !== 'object') return list;
+    if (Array.isArray(node)) { node.forEach(n => walk(n, list)); return list; }
+    list.push(node);
+    if (node.props?.children) walk(node.props.children, list);
+    return list;
+  };
+  const latestModalNodes = () => {
+    const entry = renderedModals.at(-1);
+    assert.ok(entry, 'archive confirm modal should render');
+    return walk(expand(entry.tree));
+  };
+
+  vm.runInContext(source, p.context);
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.notEqual(p.context.__agyScopeHooks.P0, rawConvActions, 'convActions hook must be installed');
+
+  // 1. Off by default: passes straight through without opening modal
+  const actionsOff = p.context.__agyScopeHooks.P0('conv-1');
+  assert.equal(actionsOff.handleArchive(), true);
+  assert.deepEqual(calls, [['convActions.archive', 'conv-1']]);
+  assert.equal(renderedModals.length, 0);
+
+  // 2. Enable confirmArchive: convActions.handleArchive opens dialog, Cancel does not archive, Confirm archives once
+  await change({ confirmArchive: true });
+  calls.length = 0;
+  const actionsOn = p.context.__agyScopeHooks.P0('conv-2');
+  assert.equal(actionsOn.handleArchive(), false);
+  assert.deepEqual(calls, [], 'archive must wait for confirmation');
+  assert.equal(renderedModals.length, 1);
+  let modalNodes = latestModalNodes();
+  assert.equal(modalNodes.find(n => n.props?.['data-testid'] === 'agy-archive-confirm-dialog')?.props?.['data-archive-kind'], 'conversation');
+  assert.equal(modalNodes.find(n => n.props?.['data-testid'] === 'agy-archive-confirm-title')?.props?.children, 'Chat conv-2');
+  modalNodes.find(n => n.props?.['data-testid'] === 'agy-archive-confirm-cancel').props.onClick();
+  assert.deepEqual(calls, [], 'canceling must not archive');
+
+  assert.equal(actionsOn.handleArchive(), false);
+  modalNodes = latestModalNodes();
+  modalNodes.find(n => n.props?.['data-testid'] === 'agy-archive-confirm-ok').props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.deepEqual(calls, [['convActions.archive', 'conv-2']], 'confirming archives exactly once');
+  // Restore must never be intercepted
+  assert.equal(actionsOn.handleRestore(), true);
+  assert.deepEqual(calls, [['convActions.archive', 'conv-2'], ['convActions.restore', 'conv-2']]);
+
+  // 3. extendedMenu + nested convActions must not trigger a double dialog
+  calls.length = 0;
+  const modalsBeforeMenu = renderedModals.length;
+  const menuItems = p.context.__agyScopeHooks.lHc('conv-3', {
+    onArchiveClick: () => p.context.__agyScopeHooks.P0('conv-3').handleArchive()
+  });
+  const menuArchive = menuItems.find(item => item.id === 'archive');
+  menuArchive.onClick();
+  assert.equal(renderedModals.length, modalsBeforeMenu + 1);
+  assert.deepEqual(calls, []);
+  latestModalNodes().find(n => n.props?.['data-testid'] === 'agy-archive-confirm-ok').props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.equal(renderedModals.length, modalsBeforeMenu + 1, 'confirming menu archive must not open a second dialog');
+  assert.deepEqual(calls, [['menu.archive', 'conv-3'], ['convActions.archive', 'conv-3']]);
+
+  // 4. nativeContextMenu project archive item opens project confirmation dialog with project label
+  calls.length = 0;
+  const modalsBeforeProj = renderedModals.length;
+  const fakeProjHeader = { getAttribute: k => (k === 'data-project-label' ? 'Demo Project' : null) };
+  const fakeProjContainer = { querySelector: sel => (sel === '[data-testid="project-header"]' ? fakeProjHeader : null) };
+  const fakeProjTarget = { closest: sel => (sel === '[data-testid="project-header-container"]' ? fakeProjContainer : null) };
+  for (const fn of docListeners.get('contextmenu') || []) fn({ target: fakeProjTarget, preventDefault() {}, stopPropagation() {} });
+  p.context.__agyScopeHooks.vxb([
+    { id: 'archive', testId: 'group-header-archive-item', label: 'Archive Project', onClick: () => { calls.push(['project.archive']); } }
+  ]);
+  assert.ok(Array.isArray(lastShownNativeItems));
+  lastShownNativeItems[0].onClick();
+  assert.equal(renderedModals.length, modalsBeforeProj + 1);
+  assert.deepEqual(calls, []);
+  modalNodes = latestModalNodes();
+  assert.equal(modalNodes.find(n => n.props?.['data-testid'] === 'agy-archive-confirm-dialog')?.props?.['data-archive-kind'], 'project');
+  assert.equal(modalNodes.find(n => n.props?.['data-testid'] === 'agy-archive-confirm-title')?.props?.children, 'Demo Project');
+  modalNodes.find(n => n.props?.['data-testid'] === 'agy-archive-confirm-ok').props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.deepEqual(calls, [['project.archive']]);
+
+  // 5. DOM click capture on conversation-archive-button intercepts before React, then bypasses on Confirm
+  calls.length = 0;
+  const modalsBeforeBtn = renderedModals.length;
+  const fakeRow = { getAttribute: k => (k === 'data-cascade-id' ? 'conv-btn' : null), querySelector: () => null };
+  const fakeBtn = {
+    getAttribute: k => (k === 'data-testid' ? 'conversation-archive-button' : null),
+    closest: sel => (sel.includes('conversation-archive-button') ? fakeBtn : sel.includes('data-cascade-id') ? fakeRow : null),
+    isConnected: true,
+    __reactProps$test: { onClick: () => { calls.push(['dom.archive', 'conv-btn']); p.context.__agyScopeHooks.P0('conv-btn').handleArchive(); } }
+  };
+  let prevented = false, stopped = false;
+  for (const fn of docListeners.get('click') || []) {
+    fn({ target: fakeBtn, preventDefault() { prevented = true; }, stopPropagation() { stopped = true; }, stopImmediatePropagation() {} });
+  }
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+  assert.equal(renderedModals.length, modalsBeforeBtn + 1);
+  assert.deepEqual(calls, []);
+  latestModalNodes().find(n => n.props?.['data-testid'] === 'agy-archive-confirm-ok').props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.equal(renderedModals.length, modalsBeforeBtn + 1, 'DOM button confirm must not reopen dialog via convActions');
+  assert.deepEqual(calls, [['dom.archive', 'conv-btn'], ['convActions.archive', 'conv-btn']]);
+
+  // 6. Disposing restores original convActions hook
+  p.context.__agyPowertools.dispose();
+  assert.equal(p.context.__agyScopeHooks.P0, rawConvActions, 'dispose must restore convActions hook');
+});
+
+test('native-host includes convActions in installScopeHooks hookVars and native-bindings exports names.convActions', () => {
+  const hostSrc = readFileSync('lib/native-host.mjs', 'utf8');
+  const bindingsSrc = readFileSync('lib/native-bindings.js', 'utf8');
+  assert.match(hostSrc, /names\.convActions/);
+  assert.match(bindingsSrc, /convActions:names\.convActions/);
 });

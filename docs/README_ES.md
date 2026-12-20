@@ -327,6 +327,18 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 
 ## Registro de cambios
 
+### v2.21.0-beta.16
+
+**Novedades**
+- **layout** Centra automáticamente la conversación y el cuadro de entrada en el ancho restante cuando el panel Resumen derecho se abre en ventanas anchas (activado por defecto, desactivable en Ajustes) (PR #760)
+- **sidebar** Se agregó una opción de diálogo de confirmación antes de archivar conversaciones o proyectos (desactivada por defecto, con el foco inicial en Cancelar) (PR #768)
+- **motion** Se habilitó el ajuste de límite de FPS de animaciones en Windows y Linux (0 por defecto sigue la tasa de refresco) (PR #766)
+- **plugins** Se agregó Delete Guard (protección en dos capas contra borrados accidentales en modo Turbo, actualmente Windows x64) al directorio de extensiones comunitarias (PR #773)
+
+**Correcciones**
+- **pricing** Se reforzó el análisis de la página de precios de Google AI Studio filtrando modelos ajenos al chat y precios de almacenamiento en línea (PR #765)
+- **webdav** Se corrigió el guardado de contraseñas WebDAV en WSL para usar correctamente el Administrador de credenciales de Windows (#767, PR #769)
+
 ### v2.21.0-beta.15
 
 **Correcciones**
@@ -359,6 +371,9 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 - **wsl** Corrección del análisis de montajes WSL sin delimitador de opciones tras la raíz de unidad (PR #737)
 - **update** Corrección de comparación de versiones ante cadenas no válidas (PR #736)
 
+<details>
+<summary>v2.21.0-beta.13 / v2.20.0</summary>
+
 ### v2.21.0-beta.13
 
 **Nuevas funciones**
@@ -378,9 +393,6 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 - **composer** Permitir adjuntar automáticamente texto pegado de hasta 1 MB como archivo `.txt` en ventanas SSH remotas (#713, PR #716)
 - **proxy** Soportar patrones con múltiples comodines `*.` y dominios con punto inicial en las reglas de exclusión de proxy (PR #699)
 - **plugins** Separar el uso de contexto del último turno del acumulado total de la sesión para las extensiones complementarias (#697, PR #698)
-
-<details>
-<summary>v2.21.0-beta.12 / v2.20.0</summary>
 
 ### v2.21.0-beta.12
 

@@ -6801,7 +6801,7 @@ test('Issue #228: 4-protocol reasoningEffort mapping omits fields on empty/defau
   assert.equal(anthHighCap.max_tokens, 64000, 'Higher explicit maxTokens is preserved');
 
   // 5. Gemini 3 / 4 models use thinkingLevel (and thinkingBudget: 0 for 'none')
-  for (const model of ['gemini-3-pro', 'gemini-3.1-pro-preview', 'models/gemini-3-flash', 'gemini-4-neon']) {
+  for (const model of ['gemini-3-pro', 'gemini-3.1-pro-preview', 'models/gemini-3-flash', 'gemini-neon']) {
     const gNone = JSON.parse(buildAgentTurnRequest({
       endpoint: endpoints.gemini,
       model,
@@ -6810,7 +6810,7 @@ test('Issue #228: 4-protocol reasoningEffort mapping omits fields on empty/defau
     }).init.body);
     assert.deepEqual(gNone.generationConfig.thinkingConfig, { thinkingBudget: 0 });
 
-    for (const [effort, expectedLevel] of [['low', 'LOW'], ['medium', 'MEDIUM'], ['high', 'HIGH'], ['xhigh', model === 'gemini-4-neon' ? 'XHIGH' : 'HIGH']]) {
+    for (const [effort, expectedLevel] of [['low', 'LOW'], ['medium', 'MEDIUM'], ['high', 'HIGH'], ['xhigh', model === 'gemini-neon' ? 'XHIGH' : 'HIGH']]) {
       const gBody = JSON.parse(buildAgentTurnRequest({
         endpoint: endpoints.gemini,
         model,
@@ -7444,9 +7444,9 @@ test('thinking translation keeps cached output separate for each effort', async 
 
 test('Gemini aliases preserve capability metadata when calibrating thinking levels', () => {
   assert.deepEqual(resolveProtocolReasoningParams('gemini', 'models/gemini-argon', 'xhigh'), { thinkingConfig: { thinkingLevel: 'XHIGH' } });
-  assert.equal(resolveProtocolReasoningParams('gemini', 'gemini-4-argon', 'xhigh', { reasoningEfforts: ['high'] }), null);
-  assert.equal(resolveProtocolReasoningParams('gemini', 'gemini-4-hydrogen', 'none'), null);
-  assert.deepEqual(resolveProtocolReasoningParams('gemini', 'gemini-4-hydrogen', 'none', { reasoningEfforts: ['none'] }), { thinkingConfig: { thinkingBudget: 0 } });
+  assert.equal(resolveProtocolReasoningParams('gemini', 'gemini-argon', 'xhigh', { reasoningEfforts: ['high'] }), null);
+  assert.equal(resolveProtocolReasoningParams('gemini', 'gemini-hydrogen', 'none'), null);
+  assert.deepEqual(resolveProtocolReasoningParams('gemini', 'gemini-hydrogen', 'none', { reasoningEfforts: ['none'] }), { thinkingConfig: { thinkingBudget: 0 } });
 });
 
 test('native-host beta.enhancePrompt and beta.predictIntent forward context settings, respect SSH gating, and invalidate cached completion', async () => {

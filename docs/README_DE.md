@@ -327,6 +327,18 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 
 ## Changelog
 
+### v2.21.0-beta.16
+
+**Neue Funktionen**
+- **layout** Zentriert Unterhaltung und Eingabefeld in breiten Fenstern automatisch im verbleibenden Platz, wenn rechts die Übersicht geöffnet ist (standardmäßig aktiviert, in den Einstellungen abschaltbar) (PR #760)
+- **sidebar** Optionalen Bestätigungsdialog vor dem Archivieren von Unterhaltungen oder Projekten hinzugefügt (standardmäßig aus, Fokus standardmäßig auf Abbrechen) (PR #768)
+- **motion** Einstellung für das Animations-Framerate-Limit jetzt auch unter Windows und Linux verfügbar (Standard 0 folgt der Bildschirmwiederholrate) (PR #766)
+- **plugins** Delete Guard (zweistufiger Löschschutz für den Turbo-Modus, derzeit Windows x64) im Verzeichnis der Community-Begleiterweiterungen ergänzt (PR #773)
+
+**Fehlerbehebungen**
+- **pricing** Auswertung der Google AI Studio Preisseite gehärtet, indem Nicht-Chat-Modelle gefiltert und Inline-Speicherpreise entfernt werden (PR #765)
+- **webdav** Speichern von WebDAV-Passwörtern unter WSL behoben, sodass die Windows-Anmeldeinformationsverwaltung korrekt genutzt wird (#767, PR #769)
+
 ### v2.21.0-beta.15
 
 **Fehlerbehebungen**
@@ -359,6 +371,9 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 - **wsl** Fehlerhafte Zuordnung von WSL-Laufwerkseinbindungen ohne Optionstrennzeichen behoben (PR #737)
 - **update** Ungültige Versionsangaben werden beim Versionsvergleich nicht mehr als gültige Reihenfolge gewertet (PR #736)
 
+<details>
+<summary>v2.21.0-beta.13 / v2.20.0</summary>
+
 ### v2.21.0-beta.13
 
 **Neue Funktionen**
@@ -378,9 +393,6 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 - **composer** Automatisches Anhängen von eingefügtem Text bis 1 MB als `.txt`-Datei auch in SSH-Remote-Fenstern erlauben (#713, PR #716)
 - **proxy** Mehrere Platzhalter in `*.`-Regeln und Domains mit führendem Punkt in Proxy-Ausnahmen unterstützen (PR #699)
 - **plugins** Aktuelle Einzelrunden-Kontextnutzung und kumulierte Sitzungswerte für Begleit-Erweiterungen getrennt melden (#697, PR #698)
-
-<details>
-<summary>v2.21.0-beta.12 / v2.20.0</summary>
 
 ### v2.21.0-beta.12
 
