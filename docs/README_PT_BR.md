@@ -327,6 +327,28 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 
 ## Registro de alterações
 
+### v2.21.0-beta.18
+
+**Novidades**
+- **remote-control** Telemetria em tempo real para conversas Remote Control (`rc~`) em janela única sem configurar SSH: anel de contexto, velocidade, TTFT, detalhes de turno, progresso e estatísticas de subagentes (#777)
+- **subagents** Exibir subagentes externos ativos ou aguardando resposta na barra superior de linha única do campo de entrada, com clique direto para a saída ao vivo e integração ao feixe luminoso (#772, #778)
+- **context** Adicionada a opção 400K na configuração Alvo de contexto e no seletor por conversa (#780)
+
+**Correções**
+- **remote-control** Corrigido o comportamento do feixe lateral, feixe do campo de entrada, prévia ao passar o cursor, pré-carregamento, ramificação e rascunhos em IDs Remote Control (`rc~`) com til (PR #776)
+- **sidebar** Otimizado o custo de renderização e o cache de estado do feixe lateral e do grupo de monitoramento para reduzir significativamente o uso de CPU e GPU (#785)
+- **install** Permitir instalação e atualização no Windows quando o perfil do usuário é uma junção de diretório apontando para uma pasta real não ASCII (#779)
+- **wsl** Corrigida a detecção da porta de depuração no WSL2 quando o nome de usuário do Windows contém caracteres não ASCII (PR #781)
+- **i18n** Corrigidas as traduções estáticas de "Message from parent agent" em todos os 13 idiomas (#784)
+
+### v2.21.0-beta.17
+
+**Novidades**
+- **subagents** Adicionadas opções (desativadas por padrão) para liberar todos os modelos ativos do seletor da conta para subagentes nativos e fluxos de trabalho e personalizar os níveis `flash_lite`, `flash` e `pro` usando sua cota integrada
+
+**Correções**
+- **models** Unificados os nomes antigos "Gemini 4 X" e atuais "Gemini X" em um único modelo no Resumo, Solicitações, Preços e filtros (#771, PR #775)
+
 ### v2.21.0-beta.16
 
 **Novidades**
@@ -338,6 +360,9 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 **Correções**
 - **pricing** Aprimorada a leitura da página de preços do Google AI Studio filtrando modelos fora de chat e removendo preços de armazenamento em linha (PR #765)
 - **webdav** Corrigido o salvamento de senhas WebDAV no WSL para usar corretamente o Gerenciador de Credenciais do Windows (#767, PR #769)
+
+<details>
+<summary>v2.21.0-beta.15 / v2.20.0</summary>
 
 ### v2.21.0-beta.15
 
@@ -370,9 +395,6 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 - **preview** Correção de falha na pré-visualização Office quando atributos contêm `>` sem escape (PR #730)
 - **wsl** Correção da leitura de montagens WSL quando não há delimitador após a raiz da unidade (PR #737)
 - **update** Correção da comparação de versões para não aceitar strings inválidas (PR #736)
-
-<details>
-<summary>v2.21.0-beta.13 / v2.20.0</summary>
 
 ### v2.21.0-beta.13
 

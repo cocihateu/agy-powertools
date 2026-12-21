@@ -327,6 +327,28 @@ The extensions below are maintained and published independently by community aut
 
 ## Changelog
 
+### v2.21.0-beta.18
+
+**Features**
+- **remote-control** Add live context ring, generation speed, TTFT, Overview turn details, task progress, and subagent stats for single-window Remote Control (`rc~`) conversations without SSH setup (#777)
+- **subagents** Show active and waiting external subagents inline in the single-row composer header with one-click jump to live output, and keep the composer working beam active (amber while waiting) (#772, #778)
+- **context** Add a 400K preset to the default Context Target setting and per-conversation switcher (#780)
+
+**Bug Fixes**
+- **remote-control** Fix sidebar beam, composer beam, hover preview, prefetch, branching, and draft scoping breaking on tilde-delimited Remote Control (`rc~`) conversation IDs (PR #776)
+- **sidebar** Reduce rendering work and cache sidebar monitor state to cut idle CPU and GPU usage when running beams and the monitor group are enabled (#785)
+- **install** Allow installing and updating on Windows when the user profile path is a directory junction or symlink pointing to a real non-ASCII home folder (#779)
+- **wsl** Fix WSL2 debug port discovery failing when the Windows username contains non-ASCII characters (PR #781)
+- **i18n** Add accurate static translations for "Message from parent agent" across all 13 languages (#784)
+
+### v2.21.0-beta.17
+
+**Features**
+- **subagents** Add opt-in settings (off by default) to expose all enabled account dropdown models to native subagents and workflows and customize `flash_lite`, `flash`, and `pro` tier mappings using built-in Antigravity quota
+
+**Bug Fixes**
+- **models** Merge legacy "Gemini 4 X" and current "Gemini X" model names into one canonical entry across Overview, Requests, Pricing, and filters (#771, PR #775)
+
 ### v2.21.0-beta.16
 
 **Features**
@@ -338,6 +360,9 @@ The extensions below are maintained and published independently by community aut
 **Bug Fixes**
 - **pricing** Harden Google AI Studio pricing page parsing by filtering non-chat models and stripping inline storage prices (PR #765)
 - **webdav** Fix saving WebDAV passwords under WSL so it uses Windows Credential Manager instead of failing (#767, PR #769)
+
+<details>
+<summary>v2.21.0-beta.15 / v2.20.0</summary>
 
 ### v2.21.0-beta.15
 
@@ -370,9 +395,6 @@ The extensions below are maintained and published independently by community aut
 - **preview** Fix Office document preview failing when quoted document attributes contain unescaped `>` characters (PR #730)
 - **wsl** Fix WSL drive mount parsing misreading drive roots when no option delimiter follows (PR #737)
 - **update** Fix version comparisons treating invalid version strings as valid ordering matches (PR #736)
-
-<details>
-<summary>v2.21.0-beta.13 / v2.20.0</summary>
 
 ### v2.21.0-beta.13
 

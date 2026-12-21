@@ -327,6 +327,28 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 
 ## Lịch sử phiên bản
 
+### v2.21.0-beta.18
+
+**Tính năng mới**
+- **remote-control** Hỗ trợ đo lường trực tiếp cho hội thoại Remote Control (`rc~`) một cửa sổ không cần SSH: vòng ngữ cảnh, tốc độ, TTFT, chi tiết lượt trong Tổng quan, tiến độ và thống kê tác nhân phụ (#777)
+- **subagents** Hiển thị trạng thái tác nhân phụ bên ngoài đang chạy hoặc chờ phản hồi trên thanh một dòng phía trên ô nhập, bấm để mở đầu ra trực tiếp và đồng bộ dải sáng khung nhập (#772, #778)
+- **context** Thêm mức 400K vào cài đặt Mục tiêu ngữ cảnh và thanh chuyển nhanh theo từng hội thoại (#780)
+
+**Sửa lỗi**
+- **remote-control** Sửa lỗi dải sáng thanh bên, dải sáng ô nhập, xem trước khi di chuột, tải trước, phân nhánh và phạm vi bản nháp bị hỏng với ID Remote Control (`rc~`) chứa dấu ngã (PR #776)
+- **sidebar** Giảm chi phí vẽ lại và bổ sung bộ nhớ đệm trạng thái cho dải sáng thanh bên và nhóm theo dõi, hạ mạnh mức dùng CPU và GPU (#785)
+- **install** Sửa lỗi cài đặt và cập nhật trên Windows khi thư mục người dùng là liên kết thư mục trỏ tới thư mục thật chứa ký tự không phải ASCII (#779)
+- **wsl** Sửa lỗi tìm cổng gỡ lỗi trên WSL2 khi tên người dùng Windows chứa ký tự không phải ASCII (PR #781)
+- **i18n** Sửa bản dịch tĩnh cho "Message from parent agent" trên đủ 13 ngôn ngữ (#784)
+
+### v2.21.0-beta.17
+
+**Tính năng mới**
+- **subagents** Thêm tùy chọn (mặc định tắt) mở toàn bộ mô hình đang bật trong danh sách tài khoản cho tác nhân con gốc và quy trình làm việc, đồng thời tùy chỉnh ánh xạ mức `flash_lite`, `flash` và `pro` bằng hạn mức Antigravity sẵn có
+
+**Sửa lỗi**
+- **models** Gộp tên mô hình cũ "Gemini 4 X" và tên mới "Gemini X" thành một mục thống nhất trong Tổng quan, Yêu cầu, Bảng giá và bộ lọc (#771, PR #775)
+
 ### v2.21.0-beta.16
 
 **Tính năng mới**
@@ -338,6 +360,9 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 **Sửa lỗi**
 - **pricing** Cải thiện trình phân tích trang giá Google AI Studio để lọc bỏ mô hình không phải trò chuyện và giá lưu trữ nội tuyến (PR #765)
 - **webdav** Sửa lỗi lưu mật khẩu WebDAV trong WSL để gọi đúng Windows Credential Manager (#767, PR #769)
+
+<details>
+<summary>v2.21.0-beta.15 / v2.20.0</summary>
 
 ### v2.21.0-beta.15
 
@@ -370,9 +395,6 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 - **preview** Sửa lỗi xem trước Office khi thuộc tính tài liệu chứa ký tự `>` chưa thoát (PR #730)
 - **wsl** Sửa lỗi phân tích điểm gắn ổ đĩa WSL khi thiếu dấu phân tách tùy chọn sau gốc ổ đĩa (PR #737)
 - **update** Sửa lỗi so sánh phiên bản xử lý nhầm chuỗi không hợp lệ thành thứ tự hợp lệ (PR #736)
-
-<details>
-<summary>v2.21.0-beta.13 / v2.20.0</summary>
 
 ### v2.21.0-beta.13
 

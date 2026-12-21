@@ -327,6 +327,28 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 
 ## Changelog
 
+### v2.21.0-beta.18
+
+**Neue Funktionen**
+- **remote-control** Live-Kontextanzeige, Generierungsgeschwindigkeit, TTFT, Runden-Details in der Übersicht, Aufgabenfortschritt und Sub-Agenten-Statistiken für Remote-Control-Sitzungen (`rc~`) ohne SSH-Einrichtung (#777)
+- **subagents** Aktive und auf Antwort wartende externe Sub-Agenten einzeilig über dem Eingabefeld anzeigen, per Klick direkt öffnen und mit dem Eingabefeld-Leuchtrand koppeln (#772, #778)
+- **context** Neue 400K-Stufe für das Standard-Kontextziel und den Umschalter pro Unterhaltung hinzugefügt (#780)
+
+**Fehlerbehebungen**
+- **remote-control** Seitenleisten-Leuchtrand, Eingabefeld-Leuchtrand, Hover-Vorschau, Vorabladen, Verzweigen und Entwurfs-Zuordnung bei Remote-Control-IDs (`rc~`) mit Tilde behoben (PR #776)
+- **sidebar** Zeichenaufwand und Status-Caching für Seitenleisten-Leuchtrand und Überwachungsgruppe optimiert, um CPU- und GPU-Last deutlich zu senken (#785)
+- **install** Installation und In-App-Update unter Windows behoben, wenn das Benutzerprofil eine Verzeichnisverbindung zu einem realen Nicht-ASCII-Ordner ist (#779)
+- **wsl** Debug-Port-Erkennung unter WSL2 bei Windows-Benutzernamen mit Nicht-ASCII-Zeichen behoben (PR #781)
+- **i18n** Statische Übersetzungen für „Message from parent agent“ in allen 13 Sprachen korrigiert (#784)
+
+### v2.21.0-beta.17
+
+**Neue Funktionen**
+- **subagents** Optionale Einstellungen (standardmäßig aus) hinzugefügt, um alle aktivierten Dropdown-Modelle des Kontos für native Subagenten und Workflows freizugeben und die Stufen `flash_lite`, `flash` und `pro` über das integrierte Kontingent anzupassen
+
+**Fehlerbehebungen**
+- **models** Ältere „Gemini 4 X“- und aktuelle „Gemini X“-Modellnamen in Übersicht, Anfragen, Preisen und Filtern zu einem gemeinsamen Eintrag zusammengeführt (#771, PR #775)
+
 ### v2.21.0-beta.16
 
 **Neue Funktionen**
@@ -338,6 +360,9 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 **Fehlerbehebungen**
 - **pricing** Auswertung der Google AI Studio Preisseite gehärtet, indem Nicht-Chat-Modelle gefiltert und Inline-Speicherpreise entfernt werden (PR #765)
 - **webdav** Speichern von WebDAV-Passwörtern unter WSL behoben, sodass die Windows-Anmeldeinformationsverwaltung korrekt genutzt wird (#767, PR #769)
+
+<details>
+<summary>v2.21.0-beta.15 / v2.20.0</summary>
 
 ### v2.21.0-beta.15
 
@@ -370,9 +395,6 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 - **preview** Fehler in der Office-Vorschau bei nicht maskiertem `>` in Dokumentattributen behoben (PR #730)
 - **wsl** Fehlerhafte Zuordnung von WSL-Laufwerkseinbindungen ohne Optionstrennzeichen behoben (PR #737)
 - **update** Ungültige Versionsangaben werden beim Versionsvergleich nicht mehr als gültige Reihenfolge gewertet (PR #736)
-
-<details>
-<summary>v2.21.0-beta.13 / v2.20.0</summary>
 
 ### v2.21.0-beta.13
 
