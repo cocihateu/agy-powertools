@@ -37,6 +37,25 @@ function renameRetrySync(from,to,{retries=8,delayMs=75}={}){
   }
  }
 }
+function promoteStageSync(stagePath,targetRoot){
+ try{
+  renameRetrySync(stagePath,targetRoot);
+  return;
+ }catch(error){
+  if(error?.code!=='EXDEV')throw error;
+ }
+ const temp=path.join(path.dirname(targetRoot),'.powertools-native-promote-'+crypto.randomUUID());
+ let created=false;
+ try{
+  fs.cpSync(stagePath,temp,{recursive:true,force:false,errorOnExist:true});
+  created=true;
+  renameRetrySync(temp,targetRoot);
+  created=false;
+ }finally{
+  if(created)try{fs.rmSync(temp,{recursive:true,force:true});}catch{}
+ }
+ try{fs.rmSync(stagePath,{recursive:true,force:true});}catch{}
+}
 function acquireUpdateLock(dataDir,{pid=process.pid,now=()=>Date.now(),staleMs=15*60*1000,isAlive=owner=>{try{process.kill(owner,0);return true;}catch(error){if(error.code==='ESRCH')return false;if(error.code==='EPERM')return true;throw error;}}}={}){
  const file=path.join(dataDir,'native-update.lock');fs.mkdirSync(dataDir,{recursive:true,mode:0o700});
  const nonce=crypto.randomUUID();
@@ -72,7 +91,7 @@ async function stageHostUpdate({pluginDir,dataDir,expectedVersion,restart,fetche
   if(!/^[a-f0-9]{64}$/i.test(expected||''))throw Error('Missing release checksum');
   const bytes=await download(release.asset.url,fetchImpl,16*1024*1024);if(DIGEST(bytes)!==expected.toLowerCase())throw Error('Release checksum mismatch');
   const bundle=pkg.decodePackage(bytes,release.version,{crossVersion:true});compatible(bundle);
-  const suffix=crypto.randomUUID();stage=path.join(path.dirname(pluginDir),'.powertools-native-update-'+suffix);const backup=path.join(path.dirname(pluginDir),'.powertools-native-backup-'+suffix);
+  const suffix=crypto.randomUUID();const stagingDir=path.join(path.resolve(dataDir),'staging');fs.mkdirSync(stagingDir,{recursive:true,mode:0o700});if(fs.lstatSync(stagingDir).isSymbolicLink())throw Error('Staging directory must not be linked');stage=path.join(stagingDir,'.powertools-native-update-'+suffix);const backup=path.join(path.dirname(path.resolve(pluginDir)),'.powertools-native-backup-'+suffix);
   pkg.writePackage(bundle,stage,{crossVersion:true});
   atomic(pending,{format:1,pluginDir:path.resolve(pluginDir),stage,backup,version:bundle.version,oldVersion:current.version,files:bundle.files.map(f=>({path:f.path,sha256:f.sha256}))});
   stage=undefined;
@@ -110,7 +129,12 @@ function applyPendingHostUpdate({pluginDir,dataDir}={}){
  const file=pendingFile(dataDir);if(!fs.existsSync(file))return {applied:false};
  const plan=JSON.parse(fs.readFileSync(file,'utf8'));const root=path.resolve(pluginDir);
  if(plan.format!==1||plan.pluginDir!==root||!Array.isArray(plan.files)||plan.files.length>2000)throw Error('Invalid pending update');
- for(const [key,prefix]of [['stage','.powertools-native-update-'],['backup','.powertools-native-backup-']])if(path.dirname(plan[key])!==path.dirname(root)||!path.basename(plan[key]).startsWith(prefix))throw Error('Pending update escaped plugin parent');
+ const stagingDir=path.join(path.resolve(dataDir),'staging');
+ const stageParent=typeof plan.stage==='string'?path.dirname(plan.stage):'';
+ const allowedStageParent=stageParent===path.dirname(root)||stageParent===stagingDir;
+ if(!allowedStageParent||!/^\.powertools-native-update-[a-f0-9-]{36}$/.test(path.basename(plan.stage)))throw Error('Pending update escaped plugin parent');
+ if(stageParent===stagingDir&&fs.existsSync(stagingDir)&&fs.lstatSync(stagingDir).isSymbolicLink())throw Error('Pending update escaped plugin parent');
+ if(typeof plan.backup!=='string'||path.dirname(plan.backup)!==path.dirname(root)||!/^\.powertools-native-backup-[a-f0-9-]{36}$/.test(path.basename(plan.backup)))throw Error('Pending update escaped plugin parent');
  // A previous interrupted promotion leaves the old directory available to restore.
  if(!fs.existsSync(root)&&fs.existsSync(plan.backup))renameRetrySync(plan.backup,root);
  const current=ownedDirectory(root);if(current.version!==plan.oldVersion)throw Error('Installed version changed since staging');
@@ -121,7 +145,7 @@ function applyPendingHostUpdate({pluginDir,dataDir}={}){
  }
  verify(plan.stage);if(expected.size)throw Error('Staged files missing');
  renameRetrySync(root,plan.backup);
- try{renameRetrySync(plan.stage,root);}catch(error){renameRetrySync(plan.backup,root);throw error;}
+ try{promoteStageSync(plan.stage,root);}catch(error){renameRetrySync(plan.backup,root);throw error;}
  fs.unlinkSync(file);return {applied:true,version:plan.version,backup:relocateBackup(plan.backup,dataDir,plan.oldVersion)};
 }
 function readPendingHostUpdateStatus({dataDir,currentVersion=''}={}){

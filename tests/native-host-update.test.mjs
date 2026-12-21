@@ -75,6 +75,9 @@ test('manual fork update stages verified files, requests own host restart, promo
   writePackage(collectPackage(root), target); const before = fs.readFileSync(path.join(target, 'plugin.json'), 'utf8'); const next = release(newer()); let restarts = 0;
   const result = await updates.stageHostUpdate({ pluginDir: target, dataDir, expectedVersion: next.info.version, checkRelease: async options => { assert.equal(options.project.githubUrl, repository); return next.info; }, fetcher: async () => new Response(next.bytes), restart: () => { restarts++; } });
   assert.equal(result.restartRequired, true); assert.equal(restarts, 1); assert.equal(fs.readFileSync(path.join(target, 'plugin.json'), 'utf8'), before);
+  const stagedPlan = JSON.parse(fs.readFileSync(path.join(dataDir, 'pending-native-update.json'), 'utf8'));
+  assert.equal(path.dirname(stagedPlan.stage), path.join(dataDir, 'staging'));
+  assert.deepEqual(fs.readdirSync(pluginsDir), ['agy-powertools']);
   const applied = updates.applyPendingHostUpdate({ pluginDir: target, dataDir }); assert.equal(applied.applied, true);
   assert.equal(JSON.parse(fs.readFileSync(path.join(target, 'plugin.json'))).version, next.info.version); assert.equal(fs.readFileSync(path.join(applied.backup, 'plugin.json'), 'utf8'), before);
   assert.equal(path.dirname(applied.backup), path.join(dataDir, 'backups'));
@@ -181,4 +184,58 @@ test('applyPendingHostUpdate retries transient EPERM during Windows promotion re
   assert.equal(injected, true);
   assert.equal(applied.applied, true);
   assert.equal(JSON.parse(fs.readFileSync(path.join(target, 'plugin.json'), 'utf8')).version, next.info.version);
+});
+
+test('applyPendingHostUpdate supports legacy stage inside pluginsDir, EXDEV copy fallback, and rejects escaped stage', async t => {
+  // 1. Legacy plan.stage inside pluginsDir still promotes cleanly
+  const dir1 = folder(t), pluginsDir1 = path.join(dir1, 'plugins'), target1 = path.join(pluginsDir1, 'agy-powertools'), dataDir1 = path.join(dir1, 'data');
+  writePackage(collectPackage(root), target1);
+  const next1 = release(newer());
+  await updates.stageHostUpdate({ pluginDir: target1, dataDir: dataDir1, expectedVersion: next1.info.version, checkRelease: async () => next1.info, fetcher: async () => new Response(next1.bytes) });
+  const pendingPath1 = path.join(dataDir1, 'pending-native-update.json');
+  const plan1 = JSON.parse(fs.readFileSync(pendingPath1, 'utf8'));
+  const legacyStage = path.join(pluginsDir1, path.basename(plan1.stage));
+  fs.renameSync(plan1.stage, legacyStage);
+  plan1.stage = legacyStage;
+  fs.writeFileSync(pendingPath1, JSON.stringify(plan1));
+  const applied1 = updates.applyPendingHostUpdate({ pluginDir: target1, dataDir: dataDir1 });
+  assert.equal(applied1.applied, true);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(target1, 'plugin.json'), 'utf8')).version, next1.info.version);
+
+  // 2. EXDEV fallback copies staged directory into place and cleans up plan.stage
+  const dir2 = folder(t), pluginsDir2 = path.join(dir2, 'plugins'), target2 = path.join(pluginsDir2, 'agy-powertools'), dataDir2 = path.join(dir2, 'data');
+  writePackage(collectPackage(root), target2);
+  const next2 = release(newer());
+  await updates.stageHostUpdate({ pluginDir: target2, dataDir: dataDir2, expectedVersion: next2.info.version, checkRelease: async () => next2.info, fetcher: async () => new Response(next2.bytes) });
+  const plan2 = JSON.parse(fs.readFileSync(path.join(dataDir2, 'pending-native-update.json'), 'utf8'));
+  const origRename = fs.renameSync;
+  let injectedExdev = false;
+  const renameMock = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (!injectedExdev && path.resolve(from) === path.resolve(plan2.stage)) {
+      injectedExdev = true;
+      const err = new Error('EXDEV: cross-device link not permitted');
+      err.code = 'EXDEV';
+      throw err;
+    }
+    return origRename(from, to);
+  });
+  const applied2 = updates.applyPendingHostUpdate({ pluginDir: target2, dataDir: dataDir2 });
+  renameMock.mock.restore();
+  assert.equal(injectedExdev, true);
+  assert.equal(applied2.applied, true);
+  assert.equal(fs.existsSync(plan2.stage), false);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(target2, 'plugin.json'), 'utf8')).version, next2.info.version);
+
+  // 3. Escaped plan.stage path is rejected without modifying target
+  const dir3 = folder(t), pluginsDir3 = path.join(dir3, 'plugins'), target3 = path.join(pluginsDir3, 'agy-powertools'), dataDir3 = path.join(dir3, 'data');
+  writePackage(collectPackage(root), target3);
+  const before3 = fs.readFileSync(path.join(target3, 'plugin.json'), 'utf8');
+  const next3 = release(newer());
+  await updates.stageHostUpdate({ pluginDir: target3, dataDir: dataDir3, expectedVersion: next3.info.version, checkRelease: async () => next3.info, fetcher: async () => new Response(next3.bytes) });
+  const pendingPath3 = path.join(dataDir3, 'pending-native-update.json');
+  const plan3 = JSON.parse(fs.readFileSync(pendingPath3, 'utf8'));
+  plan3.stage = path.join(dataDir3, 'other', path.basename(plan3.stage));
+  fs.writeFileSync(pendingPath3, JSON.stringify(plan3));
+  assert.throws(() => updates.applyPendingHostUpdate({ pluginDir: target3, dataDir: dataDir3 }), /escaped/);
+  assert.equal(fs.readFileSync(path.join(target3, 'plugin.json'), 'utf8'), before3);
 });
