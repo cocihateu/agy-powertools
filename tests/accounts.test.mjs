@@ -3787,18 +3787,19 @@ test('v2.17.2 UI: Progress supports failed/skipped & stops spinning when idle, N
   assert.ok(autoUi.find(betaTree, 'agy-setting-row-betaActivityTranslate'));
   assert.ok(autoUi.find(betaTree, 'agy-setting-betaActivityTranslate'));
 
-  // Turning off betaThinkingTranslate still keeps betaActivityTranslate visible with shared engine, target language & clear cache controls
+  // Turning off betaThinkingTranslate still keeps betaActivityTranslate visible with shared top-level engine, target language & clear cache controls
   autoUi.find(betaTree, 'agy-setting-betaThinkingTranslate').props.onCheckedChange(false);
   betaTree = autoUi.renderSettings();
   assert.equal(autoUi.find(betaTree, 'agy-setting-row-betaThinkingOptions'), null);
   assert.ok(autoUi.find(betaTree, 'agy-setting-row-betaActivityTranslate'));
   assert.ok(autoUi.find(betaTree, 'agy-setting-row-betaActivityOptions'));
   assert.ok(autoUi.find(betaTree, 'agy-beta-engine-select'));
-  assert.ok(autoUi.find(betaTree, 'agy-beta-activity-target-lang-select'));
+  assert.ok(autoUi.find(betaTree, 'agy-beta-target-lang-select'));
+  assert.equal(autoUi.find(betaTree, 'agy-beta-activity-target-lang-select'), null);
   assert.ok(autoUi.find(betaTree, 'agy-beta-activity-clear-cache'));
   autoUi.find(betaTree, 'agy-beta-engine-select-ai').props.onClick();
   assert.deepEqual({ ...changes.at(-1) }, { betaThinkingEngine: 'ai' });
-  autoUi.find(betaTree, 'agy-beta-activity-target-lang-select-en').props.onClick();
+  autoUi.find(betaTree, 'agy-beta-target-lang-select-en').props.onClick();
   assert.deepEqual({ ...changes.at(-1) }, { betaTranslateTargetLang: 'en' });
   autoUi.find(betaTree, 'agy-beta-activity-clear-cache').props.onClick();
   assert.equal(clearCacheCalls, 1);
@@ -6019,16 +6020,18 @@ test('PR #166 autoAllow, PR #172 sidebarRunningGroupKeepUnread, PR #175 betaSide
   ui.find(tree, 'agy-setting-autoAllowTurboOnly').props.onCheckedChange(false);
   assert.deepEqual({ ...changes.at(-1) }, { autoAllowTurboOnly: false });
 
-  // 3. PR #175: betaSidebarTitleTranslate Beta section under Advanced
+  // 3. PR #175 + Issue #807: betaSidebarTitleTranslate shows prompt editor drawer only under AI engine
   ui.find(tree, 'agy-settings-cat-beta').props.onClick();
   tree = ui.renderSettings();
   assert.ok(ui.find(tree, 'agy-setting-row-betaSidebarTitleTranslate'));
   assert.equal(ui.find(tree, 'agy-setting-row-betaSidebarTitleOptions'), null, 'Title translation options hidden when OFF');
   ui.find(tree, 'agy-setting-betaSidebarTitleTranslate').props.onCheckedChange(true);
   tree = ui.renderSettings();
-  assert.ok(ui.find(tree, 'agy-setting-row-betaSidebarTitleOptions'));
+  assert.equal(ui.find(tree, 'agy-setting-row-betaSidebarTitleOptions'), null, 'No empty title drawer under non-AI engine');
   ui.find(tree, 'agy-beta-engine-select-ai').props.onClick();
   assert.deepEqual({ ...changes.at(-1) }, { betaThinkingEngine: 'ai' });
+  tree = ui.renderSettings();
+  assert.ok(ui.find(tree, 'agy-setting-row-betaSidebarTitleOptions'));
 
   // 4. Issue #168: Windows Direct Launcher inside Network Proxy section when platform === 'win32'
   ui.find(tree, 'agy-settings-cat-accounts').props.onClick();
@@ -11183,6 +11186,37 @@ test('PR #433 audit edge cases: partial syncActive preserves enrichment, 5x->20x
   }
 });
 
+test('Issue #836: Settings renders the forced permission switch, saves it, resets it, and warns with full access', () => {
+  const defaults = { enabled: true, language: 'zh-CN', externalSubagents: false, externalWorkerTarget: '', externalPermission: 'read-only', externalForcePermission: false, externalAllowModelOverride: false };
+  const changes = [];
+  const ui = createPanelHarness(null, { ...defaults, externalSubagents: true, externalPermission: 'full-access' }, { defaults, onChange: patch => changes.push(patch) });
+  ui.find(ui.renderSettings(), 'agy-settings-cat-beta').props.onClick();
+  const sw = ui.find(ui.renderSettings(), 'agy-setting-externalForcePermission');
+  assert.equal(sw.props.checked, false);
+  assert.ok(ui.find(ui.renderSettings(), 'agy-setting-externalPermission-warning'));
+  sw.props.onCheckedChange(true);
+  assert.deepEqual({ ...changes.at(-1) }, { externalForcePermission: true });
+  const tree = ui.renderSettings();
+  assert.equal(ui.find(tree, 'agy-setting-externalForcePermission').props.checked, true);
+  assert.equal(ui.find(tree, 'agy-setting-externalPermission-warning'), null, 'the old note about explicit requests no longer applies');
+  const row = ui.find(tree, 'agy-setting-row-externalForcePermission');
+  assert.ok(ui.collectText(row).includes('始终使用上方权限'));
+  assert.ok(ui.collectText(row).includes('访问本机文件和网络并运行命令'));
+
+  ui.setOptions({ externalSubagents: false, externalPermission: 'read-only' });
+  changes.length = 0;
+  ui.find(ui.renderSettings(), 'agy-section-reset-beta-assist').props.onClick();
+  assert.deepEqual(changes.map(c => ({ ...c })), [{ externalForcePermission: false }]);
+
+  const panels = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
+  const keys = [/forceLabel=text\('[^']+','([^']+)'\)/, /forceDesc=text\('[^']+','([^']+)'\)/].map(re => re.exec(panels)[1]).concat('Remove this local record');
+  for (const lang of SUPPORTED_LANGUAGES.filter(item => !['en', 'zh-CN', 'zh-TW'].includes(item))) for (const key of keys) {
+    const value = getLocalePack(lang).uiEntries[key];
+    assert.ok(value && value !== key, `${lang}: ${key}`);
+    assert.doesNotMatch(value, /[\u00b7\u2022\u2027\u30fb]/);
+  }
+});
+
 test('Issue #422: Settings renders externalAllowModelOverride toggle under ExternalSubagentsSection, updates option, resets via beta-assist, and localizes across all 13 languages', () => {
   const changes = [];
   const defaults = {
@@ -12655,4 +12689,39 @@ test('SSH remote windows hide local AI provider detection controls and handle SS
   assert.ok(fb);
   assert.equal(fb.props['data-tone'], 'info');
   assert.match(fallbackUi.collectText(fb), /unavailable in SSH remote windows/);
+});
+
+test('Issue #833: auto-switch matches orchestrators, ignores disabled models, and falls back to quota for external models', async () => {
+  const { accountSupportsModel, rankAutoSwitchCandidates, resolveModelQuotaGroup } = await import('../lib/account-helpers.mjs');
+  const groups = [
+    { displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.9 }] },
+    { displayName: 'Claude and GPT models', buckets: [{ bucketId: '3p-5h', window: '5h', remainingFraction: 0.9 }] }
+  ];
+  const account = (id, availableModels, tier = 'Google AI Pro') => ({ id, email: `${id}@example.com`, hasCredential: true, tier: { name: tier }, groups, availableModels });
+  const pro = account('pro', ['gemini-4-neon-high', 'gemini-4-carbon-high', 'gemini-pro-orchestrator-neon', 'gemini-pro-orchestrator', 'claude-opus-5-5-high']);
+  const trial = account('trial', ['gemini-4-hydrogen-high', 'gemini-4-neon-disabled', 'gemini-4-carbon-disabled', 'gemini-pro-orchestrator-neon-disabled', 'claude-opus-5-5-disabled']);
+  const carbonOnly = account('carbon', ['gemini-4-neon-high', 'gemini-4-carbon-high', 'gemini-pro-orchestrator']);
+  const free = account('free', undefined, 'Free');
+
+  for (const model of ['Orchestrator (Neon)', 'Orchestrator (Carbon)', 'Orchestrator']) {
+    assert.equal(resolveModelQuotaGroup(model), 'gemini', model);
+    assert.equal(accountSupportsModel(pro, model, 'gemini'), true, model);
+    assert.equal(accountSupportsModel(trial, model, 'gemini'), false, model);
+    assert.equal(accountSupportsModel(free, model, 'gemini'), false, model);
+  }
+  assert.equal(accountSupportsModel(carbonOnly, 'Orchestrator (Carbon)', 'gemini'), true);
+  assert.equal(accountSupportsModel(carbonOnly, 'Orchestrator (Neon)', 'gemini'), false);
+  for (const model of ['Gemini Neon (High)', 'Gemini 4 Carbon (High)', 'Claude Opus 5.5']) {
+    assert.equal(accountSupportsModel(pro, model), true, model);
+    assert.equal(accountSupportsModel(trial, model), false, model);
+  }
+  assert.equal(accountSupportsModel(trial, 'Gemini Hydrogen (High)', 'gemini'), true);
+  // A list with only disabled models supports none of them.
+  assert.equal(accountSupportsModel(account('none', ['gemini-4-neon-disabled']), 'Gemini Neon (High)', 'gemini'), false);
+
+  const rank = (activeModel, options = {}) => rankAutoSwitchCandidates([{ ...pro, id: 'active' }, pro, trial], 'active', 'gemini', Date.now(), 0.05, { activeModel, ...options }).map(row => row.acct.id);
+  assert.deepEqual(rank('Orchestrator (Neon)'), ['pro']);
+  assert.deepEqual(rank('Orchestrator (Neon)', { autoSwitchQuotaGroup: 'active' }), ['pro']);
+  assert.deepEqual(rank('Gemini Neon (High)'), ['pro']);
+  assert.deepEqual(rank('DeepSeek V4').sort(), ['pro', 'trial']);
 });

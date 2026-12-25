@@ -8,12 +8,12 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.42%2B-0f172a" height="20" alt="Antigravity 2.33-2.42+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.43%2B-0f172a" height="20" alt="Antigravity 2.33-2.43+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
   <!-- plugin-badges:end -->
-  <p><a href="../README.md">简体中文</a> | <a href="README_ZH_TW.md">繁體中文</a> | <a href="../README_EN.md">English</a> | <a href="README_FR.md">Français</a> | <a href="README_JA.md">日本語</a> | <a href="README_KO.md">한국어</a> | <a href="README_DE.md">Deutsch</a> | <a href="README_ES.md">Español</a> | <a href="README_RU.md">Русский</a> | <strong>Tiếng Việt</strong> | <a href="README_PT_BR.md">Português (BR)</a> | <a href="README_TR.md">Türkçe</a> | <a href="README_TH.md">ไทย</a></p>
+  <p><a href="../README.md">简体中文</a> | <a href="README_ZH_TW.md">繁體中文</a> | <a href="../README_EN.md">English</a> | <a href="README_FR.md">Français</a> | <a href="README_JA.md">日本語</a> | <a href="README_KO.md">한국어</a> | <a href="README_DE.md">Deutsch</a> | <a href="README_ES.md">Español</a> | <a href="README_RU.md">Русский</a> | <strong>Tiếng Việt</strong> | <a href="README_PT_BR.md">Português (BR)</a> | <a href="README_TR.md">Türkçe</a> | <a href="README_TH.md">ไทย</a> | <a href="README_AR.md">العربية</a></p>
   <p>
     <a href="#ảnh-chụp-màn-hình">Ảnh chụp màn hình</a> |
     <a href="#tính-năng">Tính năng</a> |
@@ -327,6 +327,97 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 
 ## Lịch sử phiên bản
 
+### v2.21.0-beta.28
+
+**Tính năng mới**
+- **quota** Đường tiêu hao hạn mức tuần nay lưu trọn cả tuần, có thang đo và ngày, di chuột để xem hạn mức còn lại tại từng thời điểm (#854, PR #855)
+
+**Sửa lỗi**
+- **fonts** Sửa lỗi ứng dụng bị treo khi mở danh sách phông chữ trên máy cài nhiều phông chữ (#838, PR #848)
+- **remote-control** Sửa lỗi cuộc trò chuyện trên thiết bị khác cứ hiển thị đang tải và tin nhắn cũ thường không tải được (#845, PR #849)
+
+### v2.21.0-beta.27
+
+**Tính năng mới**
+- **sidebar** Thêm bộ chuyển thiết bị ở thanh bên để lọc dự án, cuộc trò chuyện, mục đã ghim và đang chạy theo thiết bị; mặc định tắt (#805, PR #846)
+- **quota** Có thể xóa từng bản ghi hạn mức ngoại tuyến cục bộ. Chỉ bản ghi trên máy này bị xóa và sẽ xuất hiện lại khi đăng nhập lại tài khoản đó (#842)
+- **subagents** Thêm công tắc “Luôn dùng quyền ở trên”, giữ tác nhân phụ ở quyền đã chọn trong Cài đặt và cuộc trò chuyện chính không thể hạ quyền; mặc định tắt (#836)
+
+### v2.21.0-beta.26
+
+**Sửa lỗi**
+- **accounts** Sửa lỗi không tự động chuyển tài khoản khi hạn mức đã hết nhưng vẫn hiển thị còn một ít. Nay có thể tìm được tài khoản phù hợp cho Orchestrator (Neon / Carbon) và mô hình của nhà cung cấp tùy chỉnh, đồng thời bỏ qua tài khoản không có mô hình hiện tại (#833)
+- **auto-allow** Sửa lỗi tự động cho phép yêu cầu quyền không hoạt động khi Antigravity dùng giao diện riêng không phải tiếng Anh (#840)
+- **providers** Sửa lỗi yêu cầu tới CommandCode bị từ chối vì thiếu mã phiên (#839)
+- **updates** Hoãn cập nhật tự động khi tác nhân phụ bên ngoài đang chạy để không làm gián đoạn công việc (PR #844)
+- **install** Sửa lỗi cài đặt và cập nhật thất bại khi `.gemini` nằm trên ổ đĩa exFAT (#843)
+- **git** Sửa lỗi nhánh trùng tên với thẻ hiển thị sai trong danh sách ở khung nhập và không chuyển được (PR #834)
+
+<details>
+<summary>v2.21.0-beta.25 / v2.20.0</summary>
+
+### v2.21.0-beta.25
+
+**Sửa lỗi**
+- **prompt-enhance** Sửa lỗi cải thiện câu lệnh làm mất tham chiếu `@tệp` và lệnh gạch chéo. Câu hỏi vẫn là câu hỏi, không biến thành yêu cầu sửa mã
+- **overview** Sửa lỗi bảng tổng quan biến mất sau khi di chuyển cửa sổ giữa các màn hình có tỷ lệ hiển thị khác nhau (PR #832)
+- **proxy** Sửa lỗi proxy chỉ có mật khẩu bị mất mật khẩu và không kết nối được sau khi khởi động lại trong ứng dụng (PR #827)
+- **subagents** Sửa lỗi cuộc trò chuyện ban đầu bị đánh thức khi cuộc trò chuyện khác đã tiếp quản việc chờ tác nhân phụ bên ngoài (#828)
+- **drafts** Sửa cảnh báo sai về việc không xác nhận được đã gửi sau khi gửi tin nhắn có danh sách, tiêu đề hoặc trích dẫn (PR #831)
+
+### v2.21.0-beta.24
+
+**Tính năng mới**
+- **intent** Hỗ trợ dự đoán ý định trong ô nhập câu hỏi phụ (`/btw`). Tính năng dùng chung công tắc dự đoán ý định hiện có, nhấn `Tab` để chấp nhận gợi ý (#793, PR #811)
+- **docs** Thêm hướng dẫn tiếng Ả Rập (#566, PR #809)
+
+**Sửa lỗi**
+- **translate** Sửa lỗi toàn bộ khối suy nghĩ bị dịch lại sau khi suy nghĩ kết thúc. Các đoạn đã dịch được giữ lại và chỉ dịch phần còn thiếu (#822)
+- **remote-control** Sửa lỗi cuộc trò chuyện Remote Control dài không hiển thị ngữ cảnh, tốc độ và mức sử dụng. Cuộc trò chuyện cực dài vẫn có thể không hiển thị (PR #810)
+- **quota** Sửa lỗi bản ghi hạn mức tuần của các tài khoản khác nhau ảnh hưởng lẫn nhau khi tắt chế độ nhiều tài khoản và không đọc được email tài khoản (#814)
+
+### v2.21.0-beta.23
+
+**Sửa lỗi**
+- **compat** Tương thích với cấu trúc dòng cài đặt mới của Antigravity 2.43.0, khắc phục lỗi cơ chế bảo vệ tương thích chặn nạp tiện ích sau khi cập nhật (#817, #819, PR #812)
+- **i18n** Hỗ trợ giao diện đa ngôn ngữ chính thức của Antigravity 2.42+ / 2.43.0 cho đồng bộ kiểu nhóm thanh bên, menu chuột phải, sao chép chỉ câu trả lời cuối, đọc trạng thái phiên trực tiếp và nhận diện nhãn thời lượng tiếng Thổ Nhĩ Kỳ (PR #821)
+- **subagents** Khắc phục lỗi kiểm tra đường dẫn ảnh tương đối trên macOS khi thư mục làm việc nằm trong đường dẫn liên kết tượng trưng
+
+### v2.21.0-beta.22
+
+**Tính năng mới**
+- **subagents** Hỗ trợ đính kèm ảnh trên các nền tảng tác tử con ngoài (Native Codex, Claude Code, nhà cung cấp AI tùy chỉnh hỗ trợ hình ảnh và bộ chuyển đổi đồng hành có hỗ trợ ảnh), tự động nhận diện khả năng xử lý ảnh và hiển thị thông báo rõ ràng khi mô hình chỉ hỗ trợ văn bản
+- **subagents** Bổ sung chọn ảnh, dán ảnh chụp màn hình và kéo thả ảnh trong khung nhập liệu của bảng tác tử con (tối đa 4 ảnh, mỗi ảnh không quá 5 MB), kèm ảnh thu nhỏ trong lịch sử và xem phóng to khi nhấp
+
+### v2.21.0-beta.21
+
+**Sửa lỗi**
+- **overview** Giữ ổn định khoảng chu kỳ tuần hiện tại khi làm mới hạn mức để trang Tổng quan không còn nhấp nháy qua lại giữa thống kê trong ngày và cả tuần
+- **quota** Tự động khắc phục các bản ghi hạn mức tuần trước đây bị ghim sai giữa chu kỳ do nhảy 100% thoáng qua, khôi phục thống kê đủ tuần mà không làm mất lịch sử tiêu thụ
+
+### v2.21.0-beta.20
+
+**Tính năng mới**
+- **cloud-sync** Thêm lưu trữ đối tượng tương thích S3 (Cloudflare R2, AWS S3, MinIO, Backblaze B2) cho đồng bộ đám mây với bộ chuyển đổi WebDAV/S3 trong Cài đặt và lưu khóa truy cập trong kho khóa hệ thống (#383, PR #787, PR #788)
+- **providers** Hỗ trợ header HTTP tùy chỉnh cho từng nhà cung cấp AI (`Name: value` mỗi dòng hoặc JSON) cho danh sách mô hình, kiểm tra kết nối, dịch, dự đoán ý định, cải thiện prompt và tác tử con ngoài, tự động gỡ khi chuyển hướng khác nguồn và che giá trị nhạy cảm trong lỗi (PR #798)
+- **plugins** Thêm Project Style (tùy chỉnh màu sắc, biểu tượng và huy hiệu theo dự án, PR #791) và Command Hang Guard (giới hạn thời gian chờ thông báo lệnh nền, PR #808) vào danh mục tiện ích cộng đồng
+
+**Sửa lỗi**
+- **settings** Đưa Ngôn ngữ đích lên đầu nhóm Dịch cùng với Công cụ dịch, bỏ các menu lặp lại trong ba khung con và ẩn khung tiêu đề rỗng khi không dùng mô hình AI (#807)
+- **quota** Khắc phục lỗi tính sai thời điểm bắt đầu chu kỳ hạn mức tuần do dao động nhẹ của giờ đặt lại, nhảy 100% thoáng qua hoặc khoảng trống sau khi đặt lại
+- **sidebar** Loại bỏ trạng thái đang chạy tồn đọng của hội thoại đã kết thúc và tác tử con cũ để hiệu ứng và huy hiệu thanh bên không bị kẹt (PR #792)
+- **sidebar** Tự động áp dụng lại giới hạn số hội thoại hiển thị mỗi dự án khi thanh bên gắn chậm sau lúc khởi động (#800, PR #804)
+- **drafts** Bỏ qua theo dõi gửi tạm thời cho menu lệnh gạch chéo và lệnh gạch chéo đơn để tránh cảnh báo nhầm chưa gửi (#797, PR #803)
+- **providers** Nâng giới hạn độ dài khóa API nhà cung cấp tùy chỉnh từ 512 lên 8192 ký tự và ghi cảnh báo khi bỏ qua mục lưu trữ bị lỗi (#801, PR #802)
+- **intent** Tăng ngân sách token đầu ra cho các mô hình suy luận Gemini trong dự đoán ý định để tránh gợi ý rỗng (#795, PR #796)
+- **companion** Tự động làm mới hạn mức bộ chuyển đổi đồng hành khi thay đổi cài đặt, khi cửa sổ lấy lại tiêu điểm hoặc sau khi tác vụ hoàn tất (PR #790)
+- **macos** Nhận diện các gói ứng dụng Antigravity đã đổi tên hoặc đóng gói lại bằng mã định danh ứng dụng thay vì chỉ theo tên tệp (PR #786)
+
+### v2.21.0-beta.19
+
+**Sửa lỗi**
+- **codex** Sửa lỗi các chỉnh sửa tệp của tác nhân phụ Codex hiển thị `(+0 -0)` bằng cách lấy lại số dòng thêm/xóa và nội dung diff thật từ nhật ký phiên cục bộ, đồng thời hiển thị loại thao tác khi chưa có số dòng
+
 ### v2.21.0-beta.18
 
 **Tính năng mới**
@@ -360,9 +451,6 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 **Sửa lỗi**
 - **pricing** Cải thiện trình phân tích trang giá Google AI Studio để lọc bỏ mô hình không phải trò chuyện và giá lưu trữ nội tuyến (PR #765)
 - **webdav** Sửa lỗi lưu mật khẩu WebDAV trong WSL để gọi đúng Windows Credential Manager (#767, PR #769)
-
-<details>
-<summary>v2.21.0-beta.15 / v2.20.0</summary>
 
 ### v2.21.0-beta.15
 

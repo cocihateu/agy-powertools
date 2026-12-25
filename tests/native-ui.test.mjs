@@ -400,6 +400,60 @@ test('异步字体检测完成后不覆盖已关闭的插件，也不会在卸�
   assert.equal(p.document.documentElement.hasAttribute('data-agy-custom-font'), false);
 });
 
+test('Issue #838: 本地字体加载不主动全量读 blob，本地化串行受控、命中内置别名跳过读盘且支持即时暂停', async () => {
+  const p = fontPage();
+  await new Promise(resolve => setImmediate(resolve));
+  p.context.requestIdleCallback = cb => { setImmediate(cb); return 1; };
+  const readLog = [];
+  let active = 0, maxActive = 0;
+  let releaseSecond = null;
+  const makeFace = (family, hold = false) => ({
+    family,
+    style: 'Regular',
+    postscriptName: `${family}-Regular`,
+    blob: async () => {
+      active++;
+      maxActive = Math.max(maxActive, active);
+      readLog.push(family);
+      if (hold) await new Promise(resolve => { releaseSecond = resolve; });
+      else await new Promise(resolve => setImmediate(resolve));
+      active--;
+      return new Blob(['invalid']);
+    }
+  });
+  p.context.queryLocalFonts = async () => [
+    makeFace('Microsoft JhengHei'),
+    makeFace('MingLiU-ExtB'),
+    makeFace('SimSun-ExtB'),
+    makeFace('Custom A'),
+    makeFace('Custom B', true),
+    makeFace('Custom C'),
+    makeFace('Custom D')
+  ];
+  p.context.navigator = { permissions: { query: async () => ({ state: 'granted' }) } };
+
+  // 1. 仅加载字体列表时不读取任何 blob；内置 Windows CJK 别名直接生效
+  const families = await p.env.loadLocalFonts({ reuse: true, localize: false });
+  assert.equal(families.length, 7);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(readLog, []);
+  assert.equal(p.env.fontInfo('Microsoft JhengHei').cn, '微软正黑体');
+  assert.equal(p.env.fontInfo('MingLiU-ExtB').cn, '细明体-ExtB');
+  assert.equal(p.env.fontInfo('SimSun-ExtB').cn, '宋体-ExtB');
+
+  // 2. 指定可见字体本地化时跳过内置别名、单并发串行读取，且 pauseFontLocalization 可中止剩余队列
+  p.env.localizeFonts(['Microsoft JhengHei', 'Custom A', 'Custom B', 'Custom C'], { all: true });
+  for (let i = 0; i < 10 && !releaseSecond; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(maxActive, 1);
+  assert.deepEqual(readLog, ['Custom A', 'Custom B']);
+  p.env.pauseFontLocalization();
+  releaseSecond();
+  for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(readLog, ['Custom A', 'Custom B']);
+
+  p.context.__agyPowertools.dispose();
+});
+
 test('multi-pane conversations with multiple composers stay healthy without triggering reload loops', () => {
   const p = page(true);
   p.context.location.pathname = '/c/conv-1';
@@ -1241,6 +1295,55 @@ test('native-bindings resolves 2.41.0 localized sidebarItems via type:"show-more
   // Absent sidebarItems stays optional without throwing
   const resolvedNone = resolveWith({});
   assert.equal(resolvedNone.bindings.sidebarItems, undefined);
+});
+
+test('native-bindings resolves 2.43.0 UP SettingRow uniquely when text-input wrapper row also exists', () => {
+  const bindingsSource = readFileSync(new URL('../lib/native-bindings.js', import.meta.url), 'utf8');
+  const buildCtx = extraGlobals => {
+    const Sy = () => null; Sy.displayName = 'CompactTooltipBaseUi';
+    const ctx = vm.createContext({
+      React: {},
+      createFileRoute: () => opts => opts,
+      HC: () => ({ defaultOpen: 1, matchTriggerWidth: 1, disableMobileSheet: 1 }),
+      IC: () => ({ startDragTracking: 1, tag: 'popover-trigger-element', asChild: 1 }),
+      JC: () => ({ scrollContainerClassName: 1, arrowNavigable: 1, matchTriggerWidth: 1 }),
+      KC: () => ({ asChild: 1, isMobile: 1, setIsOpen: 1 }),
+      GC: () => ({ tooltipPlace: 1, secondaryAction: 1, tag: 'main-row-trigger' }),
+      Uy: () => ({ paddingClassName: 1, computedAriaLabel: 1, asChild: 1 }),
+      XP: () => ({ onCheckedChange: 1, desc: 'aria-describedby', role:"switch" }),
+      TP: () => 'agy-card bg-transparent rounded-xl border border-border overflow-hidden divide-y divide-border',
+      VP: () => ({ headerRight: 1, defaultCollapsed: 1, forceExpanded: 1 }),
+      dq: ({name: a}) => ({ cls: 'google-symbols', kind: 'Icon', a }),
+      k0: ({trigger: a}) => ({ triggerVisible: a, onCollapseComplete: 1, defaultExpanded: 1 }),
+      Sy,
+      kT: () => ({ ownsHighlight: 1, onHighlightExit: 1, onSearchQueryChange: 1 }),
+      lT: () => ({ asChild: 1, openOnHover: 1, closeDelay: 1, attr: "data-no-drag" }),
+      mT: () => ({ collisionBoundary: 1, pad: 1, alignOffset: 1, keepMounted: 1 }),
+      nT: () => ({ highlighted: 1, selected: 1, action: 1, description: 1, managedHighlight: 1 }),
+      HU: s => s.sourceTrajectoryStepInfo?.stepIndex,
+      Kc: x => x,
+      segmentFn: () => ({ getStepRendererConfig: 1, hasBeenCollapsed: 1, leadingSteps: 1 }),
+      menuFn: function m(a,{onRenameClick:b}) { return { b, onRestoreClick: 1, onCreateGroup: 1 }; },
+      Proto: { CascadeConfigSchema: {} },
+      Wb: x => { const o = Object.create(null); o.$typeName=x.members+'oneof'; return o; },
+      IJ: s => { const x = {}; x._dirtyElements=1; x._dirtyLeaves=1; x._parsed=!0; return JSON.parse(s); },
+      LN: s => JSON.stringify({ version:1, singleParagraph: s, type:"root" }),
+      ...extraGlobals
+    });
+    vm.runInContext(`resolveFn = function(checkpointConfig=void 0){ const x=Kc(Proto.CascadeConfigSchema, checkpointConfig); return { lookupCustomModelInfo: x, customModelInfoOverride: 1 }; };`, ctx);
+    vm.runInContext(bindingsSource, ctx);
+    return ctx.__agyResolveNativeBindings([]);
+  };
+
+  const xW = ({label:a,description:b,leftElement:c,rightElement:d,extraContent:f,badge:g,badgeTestId:h="settings-row-badge",alignItems:k="center",unpadded:l=!1,labelId:m,descriptionId:n,disabled:p=!1}) => [a,b,c,d,f,g,h,k,l,m,n,p];
+  const QJc = ({label:a,description:b,placeholder:c,type:d="string",value:f,onChange:g,disabled:h,multiline:u,rows:v=4,footer:x}) => xW({label:a,description:b,rightElement:{c,d,f,g,h,u,v},extraContent:x,descriptionId:'d'});
+  const resolved = buildCtx({ xW, QJc });
+  assert.equal(resolved.names.UP, 'xW');
+  assert.equal(resolved.bindings.UP, xW);
+
+  // Genuine ambiguity between two top-level rightElement rows still triggers compatibility guard
+  const dupUp = ({label:a,rightElement:b,extraContent:c,descriptionId:d}) => [a,b,c,d];
+  assert.throws(() => buildCtx({ xW, dupUp }), /Antigravity compatibility: UP \(/);
 });
 
 test('overview mounts both progress and overviewQuota in stable order without insertBefore ping-pong', async () => {
@@ -2947,6 +3050,95 @@ test('response toolbar Copy button overrides clipboard with only the final respo
 
   ctx.__agyPowertools.dispose();
   assert.equal(Object.prototype.hasOwnProperty.call(clipboard, 'writeText'), false);
+});
+
+test('Antigravity 2.42+/2.43.0 official i18n: sidebar contextmenu uses conversation-kebab and toolbar Copy intercepts localized buttons', async () => {
+  const source = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8');
+  const listeners = new Map();
+  const copiedValues = [];
+  const clipboard = {
+    writeText: async text => { copiedValues.push(text); }
+  };
+  const doc = {
+    readyState: 'complete',
+    head: { append() {}, appendChild() {} },
+    body: { append() {}, appendChild() {}, firstElementChild: null },
+    documentElement: { toggleAttribute() {}, removeAttribute() {}, setAttribute() {}, style: { setProperty() {}, removeProperty() {} } },
+    createElement: () => ({ dataset: {}, style: {}, setAttribute() {}, remove() {} }),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener: (type, fn) => {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    removeEventListener() {}
+  };
+  const ctx = vm.createContext({
+    document: doc,
+    window: { addEventListener() {}, removeEventListener() {} },
+    navigator: { clipboard },
+    chrome: { i18n: { getMessage: id => (id === '3588112138426458264' ? 'コピー' : '') } },
+    location: { pathname: '/c/conv-copy-i18n' },
+    AbortController,
+    React: { createElement: () => null },
+    ReactDOM: { createRoot: () => ({ render() {}, unmount() {} }) },
+    HC: () => null,
+    __agyNativeAdapter: {
+      wrap: el => el,
+      finalResponseText: () => ({ finalText: 'Localized clean answer.', hasIntermediate: true }),
+      executionState: () => null,
+      capabilities: () => ({}),
+      setEnabled() {}, setStageUpdates() {}, setEfficientIO() {}, setContextLimit() {}, setSidebarProjectLimit() {},
+      dispose() {}
+    },
+    __agyInitialSettings: { enabled: true, stageUpdates: true },
+    MutationObserver: class { observe() {} disconnect() {} },
+    setInterval: () => 1, clearInterval() {}, setTimeout: () => 1, clearTimeout() {}
+  });
+  vm.runInContext(source, ctx);
+
+  // 1. Right-click on localized sidebar row triggers [data-testid="conversation-kebab"] even when aria-label is "更多选项"
+  let kebabClicks = 0;
+  let prevented = false;
+  const kebabBtn = {
+    getAttribute: attr => (attr === 'aria-label' ? '更多选项' : attr === 'aria-expanded' ? 'false' : null),
+    click: () => { kebabClicks++; }
+  };
+  const sidebarRow = {
+    querySelector: sel => {
+      if (sel.includes('a[href^="/c/"]')) return { getAttribute: () => '/c/conv-copy-i18n' };
+      if (sel.includes('conversation-kebab')) return kebabBtn;
+      return null;
+    }
+  };
+  const rowTarget = { closest: sel => (sel.includes('.agy-sidebar-row') ? sidebarRow : null) };
+  for (const fn of listeners.get('contextmenu') || []) {
+    fn({ target: rowTarget, preventDefault() { prevented = true; }, stopPropagation() {} });
+  }
+  assert.equal(kebabClicks, 1);
+  assert.equal(prevented, true);
+
+  // 2. Clicking localized Japanese toolbar Copy button (aria-label="コピー") still intercepts final answer
+  const jaCopyBtn = {
+    textContent: '',
+    getAttribute: attr => (attr === 'aria-label' ? 'コピー' : null),
+    closest: sel => (sel === '[data-testid="cascade-system-message-toolbar"] button' ? jaCopyBtn : null)
+  };
+  for (const fn of listeners.get('click') || []) fn({ target: jaCopyBtn });
+  await clipboard.writeText('Intermediate...\nLocalized clean answer.');
+  assert.deepEqual(copiedValues, ['Localized clean answer.']);
+
+  // 3. Clicking toolbar Copy button with content_copy icon text also intercepts in any locale without chrome.i18n
+  const iconCopyBtn = {
+    textContent: 'content_copy',
+    getAttribute: attr => (attr === 'aria-label' ? 'Sao chép' : null),
+    closest: sel => (sel === '[data-testid="cascade-system-message-toolbar"] button' ? iconCopyBtn : null)
+  };
+  for (const fn of listeners.get('click') || []) fn({ target: iconCopyBtn });
+  await clipboard.writeText('Intermediate...\nLocalized clean answer.');
+  assert.deepEqual(copiedValues, ['Localized clean answer.', 'Localized clean answer.']);
+
+  ctx.__agyPowertools.dispose();
 });
 
 
@@ -8742,6 +8934,17 @@ test('mountBetaAi scopes isTurnRunning to the current conversation so background
     execByConv['conv-idle'] = { conversationId: 'conv-bg', status: 2 };
     p.context.location.pathname = '/c/conv-idle';
     assert.equal(mountedArgs.isTurnRunning(), false, 'execution state from another conversation should be ignored');
+
+    // Running only a Side Question must not mark the main composer turn as running.
+    execByConv['conv-sq-only'] = {
+      conversationId: 'conv-sq-only',
+      status: 1,
+      notFullyIdle: true,
+      hasOnlySideQuestions: true,
+      activeSubagents: [{ id: 'sq-1', isSideQuestion: true }]
+    };
+    p.context.location.pathname = '/c/conv-sq-only';
+    assert.equal(mountedArgs.isTurnRunning(), false, 'side-question-only activity must not lock the main composer');
   } finally {
     p.context.__agyPowertools.dispose();
   }
@@ -8867,7 +9070,7 @@ test('Settings Advanced 6th category tab renders inline Beta tags, dropdowns, cu
     betaProviderSave: async payload => {
       rpcLog.push(['providerSave', payload]);
       const p = payload?.provider || payload;
-      const saved = { id: p.id || 'prov_test1', name: p.name, protocol: p.protocol, baseUrl: p.baseUrl, apiKey: p.apiKey, models: p.models || [] };
+      const saved = { id: p.id || 'prov_test1', name: p.name, protocol: p.protocol, baseUrl: p.baseUrl, apiKey: p.apiKey, models: p.models || [], ...(p.headers && Object.keys(p.headers).length ? { headers: p.headers } : {}) };
       savedProviders = [...savedProviders.filter(x => x.id !== saved.id), saved];
       return { ok: true, provider: saved, providers: savedProviders };
     },
@@ -8992,13 +9195,15 @@ test('Settings Advanced 6th category tab renders inline Beta tags, dropdowns, cu
   opts = { ...opts, language: 'zh-CN' };
   tree = renderTree(React.createElement(panels.Settings));
 
-  // 3. Turn ON betaThinkingTranslate -> sub-drawer uses uniform Select dropdowns
+  // 3. Shared top-level translation engine & target language (Issue #807); sub-drawers carry feature-specific options only
+  assert.ok(findById(tree, 'agy-setting-row-betaThinkingEngine'));
+  assert.ok(findById(tree, 'agy-setting-row-betaTranslateTargetLang'));
+  assert.ok(findById(tree, 'agy-beta-engine-select'));
+  assert.ok(findById(tree, 'agy-beta-target-lang-select'));
   findById(tree, 'agy-setting-betaThinkingTranslate').props.onCheckedChange(true);
   await new Promise(r => setImmediate(r));
   tree = renderTree(React.createElement(panels.Settings));
   assert.ok(findById(tree, 'agy-setting-row-betaThinkingOptions'));
-  assert.ok(findById(tree, 'agy-beta-engine-select'));
-  assert.ok(findById(tree, 'agy-beta-target-lang-select'));
   assert.ok(findById(tree, 'agy-beta-display-select'));
   assert.ok(findById(tree, 'agy-beta-trigger-select'));
   assert.match(collectText(findById(tree, 'agy-beta-target-lang-select')), /跟随界面语言/);
@@ -9008,14 +9213,15 @@ test('Settings Advanced 6th category tab renders inline Beta tags, dropdowns, cu
   assert.equal(opts.betaTranslateTargetLang, 'en');
   assert.match(collectText(findById(tree, 'agy-beta-target-lang-select')), /English/);
 
-  // Turn ON betaSidebarTitleTranslate -> shares the same target language selector and syncs updates
+  // Turn ON betaSidebarTitleTranslate -> no duplicate target-lang dropdown or empty bubble panel under non-AI engine
   findById(tree, 'agy-setting-betaSidebarTitleTranslate').props.onCheckedChange(true);
   await new Promise(r => setImmediate(r));
   tree = renderTree(React.createElement(panels.Settings));
   assert.ok(findById(tree, 'agy-beta-engine-select'));
-  assert.ok(findById(tree, 'agy-beta-title-target-lang-select'));
-  assert.match(collectText(findById(tree, 'agy-beta-title-target-lang-select')), /English/);
-  findById(tree, 'agy-beta-title-target-lang-select-').props.onClick();
+  assert.equal(findById(tree, 'agy-beta-title-target-lang-select'), null);
+  assert.equal(findById(tree, 'agy-beta-activity-target-lang-select'), null);
+  assert.equal(findById(tree, 'agy-setting-row-betaSidebarTitleOptions'), null);
+  findById(tree, 'agy-beta-target-lang-select-').props.onClick();
   await new Promise(r => setImmediate(r));
   tree = renderTree(React.createElement(panels.Settings));
   assert.equal(opts.betaTranslateTargetLang, '');
@@ -9024,6 +9230,7 @@ test('Settings Advanced 6th category tab renders inline Beta tags, dropdowns, cu
   const beforePromptEditor = opts;
   opts = { ...opts, betaThinkingEngine: 'ai', betaAiModel: 'provider::gpt-5-mini' };
   tree = renderTree(React.createElement(panels.Settings));
+  assert.ok(findById(tree, 'agy-setting-row-betaSidebarTitleOptions'));
   assert.equal(findById(tree, 'agy-beta-title-retitle-now').props.disabled, true);
   activeTitleConversation = 'active-title-id';
   findById(tree, 'agy-beta-title-prompt-input').props.onChange({ target: { value: 'Use an action verb' } });
@@ -9062,24 +9269,68 @@ test('Settings Advanced 6th category tab renders inline Beta tags, dropdowns, cu
   assert.ok(findById(tree, 'agy-provider-proto-gemini'));
   assert.equal(findById(tree, 'agy-provider-proto-ollama'), null);
   assert.equal(findById(tree, 'agy-provider-api-key').props.type, 'password');
+  assert.equal(findById(tree, 'agy-provider-api-key').props.maxLength, 8192);
   findById(tree, 'agy-provider-key-toggle').props.onClick();
   tree = renderTree(React.createElement(panels.Settings));
   assert.equal(findById(tree, 'agy-provider-api-key').props.type, 'text');
   findById(tree, 'agy-provider-name').props.onChange({ target: { value: 'My Relay' } });
   findById(tree, 'agy-provider-base-url').props.onChange({ target: { value: 'https://relay.example.com/v1' } });
   findById(tree, 'agy-provider-api-key').props.onChange({ target: { value: 'sk-relay-key' } });
+  const headersInput = findById(tree, 'agy-provider-headers');
+  assert.ok(headersInput);
+  assert.equal(headersInput.props.value, '');
+  headersInput.props.onChange({ target: { value: 'X-Tenant: acme\nX-Trace: trace-1' } });
   findById(tree, 'agy-provider-models').props.onChange({ target: { value: 'gpt-4o-mini, gpt-4.1-mini' } });
   tree = renderTree(React.createElement(panels.Settings));
   findById(tree, 'agy-provider-test-conn').props.onClick();
   await new Promise(r => setImmediate(r));
   tree = renderTree(React.createElement(panels.Settings));
   assert.match(collectText(findById(tree, 'agy-ai-provider-modal')), /88 ms/);
+  const testHeaders = rpcLog.filter(([op]) => op === 'test').at(-1)?.[1]?.headers;
+  assert.deepEqual({ ...testHeaders }, { 'x-tenant': 'acme', 'x-trace': 'trace-1' });
   const modalForm = findAll(findById(tree, 'agy-ai-provider-modal'), n => n.type === 'form')[0];
   assert.ok(modalForm);
   await modalForm.props.onSubmit({ preventDefault() {} });
   await new Promise(r => setImmediate(r));
   tree = renderTree(React.createElement(panels.Settings));
   assert.ok(findById(tree, 'agy-ai-provider-row-prov_test1'));
+  const savedHeaders = rpcLog.filter(([op]) => op === 'providerSave').at(-1)?.[1]?.headers;
+  assert.deepEqual({ ...savedHeaders }, { 'x-tenant': 'acme', 'x-trace': 'trace-1' });
+  findById(tree, 'agy-ai-provider-edit-prov_test1').props.onClick();
+  tree = renderTree(React.createElement(panels.Settings));
+  assert.ok(findById(tree, 'agy-provider-headers'));
+  findById(tree, 'agy-provider-headers').props.onChange({ target: { value: 'not-a-header' } });
+  tree = renderTree(React.createElement(panels.Settings));
+  const testsBeforeInvalid = rpcLog.filter(([op]) => op === 'test').length;
+  findById(tree, 'agy-provider-test-conn').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = renderTree(React.createElement(panels.Settings));
+  assert.match(collectText(findById(tree, 'agy-provider-feedback')), /请求头格式无效/);
+  assert.equal(rpcLog.filter(([op]) => op === 'test').length, testsBeforeInvalid);
+  findById(tree, 'agy-provider-headers').props.onChange({ target: { value: 'X-Tenant: a\nx-tenant: b' } });
+  tree = renderTree(React.createElement(panels.Settings));
+  findById(tree, 'agy-provider-test-conn').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = renderTree(React.createElement(panels.Settings));
+  assert.match(collectText(findById(tree, 'agy-provider-feedback')), /请求头格式无效/);
+  assert.equal(rpcLog.filter(([op]) => op === 'test').length, testsBeforeInvalid);
+  findById(tree, 'agy-provider-headers').props.onChange({ target: { value: '{"X-Tenant":"a","x-tenant":"b"}' } });
+  tree = renderTree(React.createElement(panels.Settings));
+  findById(tree, 'agy-provider-test-conn').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = renderTree(React.createElement(panels.Settings));
+  assert.match(collectText(findById(tree, 'agy-provider-feedback')), /请求头格式无效/);
+  assert.equal(rpcLog.filter(([op]) => op === 'test').length, testsBeforeInvalid);
+  findById(tree, 'agy-provider-headers').props.onChange({ target: { value: '{"User-Agent": "opencode/1.0.0"}' } });
+  tree = renderTree(React.createElement(panels.Settings));
+  findById(tree, 'agy-provider-test-conn').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = renderTree(React.createElement(panels.Settings));
+  const jsonTestHeaders = rpcLog.filter(([op]) => op === 'test').at(-1)?.[1]?.headers;
+  assert.deepEqual({ ...jsonTestHeaders }, { 'user-agent': 'opencode/1.0.0' });
+  assert.equal(rpcLog.filter(([op]) => op === 'test').length, testsBeforeInvalid + 1);
+  findById(tree, 'agy-provider-cancel').props.onClick();
+  tree = renderTree(React.createElement(panels.Settings));
 
   // 5. Zero middle dots anywhere in Advanced Settings tab
   assert.doesNotMatch(collectText(tree), /[\u00b7\u2022\u2027\u30fb]/);
@@ -10724,7 +10975,7 @@ test('v2.18.0 native-host RPCs wire 4-protocol providers and full External Subag
     const workerSendFast = await rpc('external.workers.send', { sessionId: 'sub_1', prompt: 'quick check', permission: 'workspace-write' });
     assert.equal(workerSendFast.ok, true);
     assert.equal(workerSendFast.started, true);
-    assert.deepEqual(extCalls.at(-1).opts, { sessionId: 'sub_1', prompt: 'quick check', permission: 'workspace-write' });
+    assert.deepEqual(extCalls.at(-1).opts, { sessionId: 'sub_1', prompt: 'quick check', permission: 'workspace-write', permissionFromUser: true });
     const workerSendLong = await rpc('external.workers.send', { sessionId: 'sub_1', prompt: 'long-turn' });
     assert.equal(workerSendLong.ok, true);
     assert.equal(workerSendLong.started, true);
@@ -16783,9 +17034,9 @@ test('Issue #250: autoSwitchQuotaGroup filters both 5% forced verification and d
       await new Promise(resolve => setImmediate(resolve));
     };
     await flush();
-    const tick = async (ms = 0, running = false) => {
+    const tick = async (ms = 0, running = false, turn = {}) => {
       fakeNow += ms;
-      execState = { conversationId: 'conv-qgroup', status: running ? 2 : 1, notFullyIdle: false };
+      execState = { conversationId: 'conv-qgroup', status: running ? 2 : 1, notFullyIdle: false, ...turn };
       findInterval(2000).cb();
       await flush();
     };
@@ -16890,6 +17141,55 @@ test('Issue #250: autoSwitchQuotaGroup filters both 5% forced verification and d
     const accountB = await createHarness({ autoSwitchQuotaGroup: 'active', model, geminiFrac: 0.8, claudeFrac: 0 });
     assert.deepEqual(accountA.candidateCalls, [{ depletedGroupKey: 'gemini', activeModel: model, autoSwitchQuotaGroup: 'active' }]);
     assert.deepEqual(accountB.candidateCalls, []);
+  });
+
+  await t.test('Issue #833: a turn refused for quota switches accounts although a little quota is still reported', async () => {
+    const reached = { errorText: 'RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h13m5s.' };
+    const forced = quota => quota.quotaCalls.filter(call => call.forceRefresh === true).length;
+
+    // The turn starts at 40% and the server refuses it at 0.88%, with no earlier low reading.
+    const quota = await createHarness({ model: 'Orchestrator (Neon)', autoSwitchQuotaGroup: 'active', geminiFrac: 0.4 });
+    await quota.tick(1000, true, { turnStartStepIndex: 4 });
+    quota.setQuotas({ gemini: 0.0088 });
+    await quota.tick(1000, false, { turnStartStepIndex: 4, live: reached });
+    assert.equal(forced(quota), 1);
+    assert.deepEqual(quota.candidateCalls, [{ depletedGroupKey: 'gemini', activeModel: 'Orchestrator (Neon)', autoSwitchQuotaGroup: 'active' }]);
+    assert.ok(quota.banner());
+    for (let i = 0; i < 6; i++) quota.countdownTick();
+    await quota.flush();
+    assert.equal(quota.switchCalls.length, 1);
+
+    // A turn refused between two polls is never seen running.
+    const fast = await createHarness({ geminiFrac: 0.03 });
+    await fast.tick(1000, false, { turnStartStepIndex: 4 });
+    await fast.tick(1000, false, { turnStartStepIndex: 6, live: { genError: 'You have exhausted your capacity on this model. Resets in 3h.' } });
+    assert.equal(fast.candidateCalls.length, 1);
+
+    // Low quota without an error, a refusal with plenty of quota, another kind of error, and an old failed turn do not switch.
+    for (const [geminiFrac, turns] of [
+      [0.03, [[true, { turnStartStepIndex: 4 }], [false, { turnStartStepIndex: 4 }]]],
+      [0.4, [[true, { turnStartStepIndex: 4 }], [false, { turnStartStepIndex: 4, live: reached }]]],
+      [0.03, [[true, { turnStartStepIndex: 4 }], [false, { turnStartStepIndex: 4, live: { errorText: 'code 429: Too many requests' } }]]],
+      [0.03, [[false, { turnStartStepIndex: 4, live: reached }], [false, { turnStartStepIndex: 4, live: reached }]]]
+    ]) {
+      const idle = await createHarness({ geminiFrac });
+      for (const [running, turn] of turns) await idle.tick(1000, running, turn);
+      assert.deepEqual(idle.candidateCalls, []);
+      assert.equal(idle.banner(), undefined);
+    }
+
+    // Once a later turn succeeds, the earlier refusal no longer counts.
+    const recovered = await createHarness({ geminiFrac: 0.03 });
+    await recovered.tick(1000, true, { turnStartStepIndex: 4 });
+    await recovered.tick(1000, false, { turnStartStepIndex: 4, live: reached });
+    assert.equal(recovered.candidateCalls.length, 1);
+    await recovered.tick(1000, true, { turnStartStepIndex: 6 });
+    await recovered.tick(1000, false, { turnStartStepIndex: 6 });
+    await recovered.tick(65_000, false, { turnStartStepIndex: 6 });
+    assert.equal(recovered.candidateCalls.length, 1);
+    for (let i = 0; i < 6; i++) recovered.countdownTick();
+    await recovered.flush();
+    assert.deepEqual(recovered.switchCalls, []);
   });
 
   await t.test('active mode uses a single quota group when no model is selected', async () => {
@@ -19227,6 +19527,78 @@ test('PR #300: live quota stays scoped to window identity across pending RPCs, r
   assert.equal(env.account(), null);
   assert.equal(count('quota.observe'), observations);
   assert.equal(count('accounts.autoSwitchCandidate'), candidates);
+});
+
+test('refreshing live quota carries matching estimates while quota.observe is in flight and clears them on cycle rollover', async t => {
+  const p = page(true);
+  const options = { enabled: true, multiAccount: false };
+  const resetA = 1_800_000_000_000;
+  const resetB = resetA + 7 * 86_400_000;
+  let currentReset = resetA;
+  let env, pendingObserve;
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  p.context.__agyInitialSettings = options;
+  p.context.__agyPanels = value => { env = value; return { dispose() {} }; };
+  p.context.__agyNativeAdapter.capabilities = () => ({ email: 'u@example.com' });
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyNativeAdapter.service = () => ({
+    retrieveUserQuotaSummary: async () => ({
+      response: {
+        groups: [{
+          displayName: 'Gemini',
+          buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.55, resetTime: { seconds: Math.floor(currentReset / 1000), nanos: 0 } }]
+        }]
+      }
+    })
+  });
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    const reply = data => p.context.__agyPowertoolsReceive(req.id, data);
+    if (req.method === 'quota.observe') {
+      pendingObserve = reply;
+      return;
+    }
+    queueMicrotask(() => reply(req.method.startsWith('settings.') ? options : {}));
+  };
+  vm.runInContext(source, p.context);
+  t.after(() => p.context.__agyPowertools.dispose());
+  await settle();
+
+  // First load populates estimates once quota.observe resolves
+  const firstRefresh = env.loadDashboard(true);
+  await settle();
+  assert.ok(pendingObserve);
+  const estA = [{ bucketId: 'gemini-weekly', resetTimeMs: resetA, cycleStartMs: resetA - 5 * 86_400_000, estimateUsd: 100 }];
+  pendingObserve({ estimates: estA });
+  pendingObserve = null;
+  await firstRefresh;
+  await settle();
+  assert.deepEqual(env.estimates(), estA);
+
+  // Subsequent refresh with the same resetTimeMs keeps matching estimates while quota.observe is still pending (no flicker!)
+  const secondRefresh = env.loadDashboard(true);
+  await settle();
+  assert.ok(pendingObserve, 'second refresh should trigger quota.observe');
+  assert.deepEqual(env.estimates(), estA, 'matching estimates must survive while quota.observe is in flight');
+  // A skipped quota.observe reply must not wipe live estimates either
+  pendingObserve({ estimates: [], skipped: true });
+  pendingObserve = null;
+  await secondRefresh;
+  await settle();
+  assert.deepEqual(env.estimates(), estA);
+
+  // Cycle rollover with a new resetTimeMs drops stale estimates immediately before the new observe resolves
+  currentReset = resetB;
+  const rolloverRefresh = env.loadDashboard(true);
+  await settle();
+  assert.ok(pendingObserve);
+  assert.deepEqual(env.estimates(), [], 'stale estimates from prior resetTimeMs must not carry over');
+  const estB = [{ bucketId: 'gemini-weekly', resetTimeMs: resetB, cycleStartMs: resetB - 7 * 86_400_000, estimateUsd: 120 }];
+  pendingObserve({ estimates: estB });
+  pendingObserve = null;
+  await rolloverRefresh;
+  await settle();
+  assert.deepEqual(env.estimates(), estB);
 });
 
 test('Overview renders the Codex row only with both options and keeps the collapsed Google badge independent', () => {
@@ -24069,4 +24441,490 @@ test('Issue #772/#778: ComposerExternalWorkersPill and ComposerWorkingBeam surfa
   assert.equal(beamMainDone.props['data-active'], 'false');
 
   p.context.__agyPowertools.dispose();
+});
+
+test('pinOverview re-pins across mixed-DPI monitor switches, host ResizeObserver width changes, and <60ms cooldown retries', async () => {
+  const p = page(true);
+  let fakeNow = 20_000;
+  const scheduledTimers = [];
+  let timerSeq = 1;
+  const roInstances = [];
+  const mqlInstances = [];
+  let currentDpr = 1.5;
+  const hostEl = { isConnected: true };
+  const ovCalls = [];
+  const ovState = {
+    cascadeId: 'conv-dpi-1',
+    presentation: 'panel',
+    hostMounted: true,
+    breakpoint: 'large',
+    isOpen: true,
+    overlayOpen: false,
+    isPanelVisible: true,
+    setBreakpoint(bp, id) {
+      ovCalls.push({ bp, id });
+      ovState.breakpoint = bp;
+      ovState.isPanelVisible = bp !== 'small' && ovState.isOpen;
+    },
+    setOverlayOpen(v) { ovState.overlayOpen = v; }
+  };
+
+  p.context.Date = class MockDate extends Date { static now() { return fakeNow; } };
+  p.context.setTimeout = (cb, delay) => {
+    const id = timerSeq++;
+    scheduledTimers.push({ id, cb, delay, cleared: false });
+    return id;
+  };
+  p.context.clearTimeout = id => {
+    const item = scheduledTimers.find(t => t.id === id);
+    if (item) item.cleared = true;
+  };
+  p.context.ResizeObserver = class {
+    constructor(cb) { this.cb = cb; this.observed = []; this.disconnected = false; roInstances.push(this); }
+    observe(el) { this.observed.push(el); }
+    disconnect() { this.disconnected = true; }
+    trigger(width) { this.cb([{ contentRect: { width } }]); }
+  };
+  p.context.window = {
+    get devicePixelRatio() { return currentDpr; },
+    addEventListener() {},
+    matchMedia(query) {
+      const mql = {
+        media: query,
+        handlers: new Set(),
+        addEventListener(ev, fn) { if (ev === 'change') this.handlers.add(fn); },
+        removeEventListener(ev, fn) { if (ev === 'change') this.handlers.delete(fn); },
+        fire(nextDpr) {
+          currentDpr = nextDpr;
+          for (const fn of [...this.handlers]) { this.handlers.delete(fn); fn(); }
+        }
+      };
+      mqlInstances.push(mql);
+      return mql;
+    }
+  };
+  let onResolved = null;
+  p.context.location = { pathname: '/c/conv-dpi-1' };
+  p.context.__agyInitialSettings = { enabled: true, pinOverview: true, keepOverviewOpen: true, keepTurnOutline: false };
+  p.context.__agyNativeAdapter = {
+    wrap: el => el,
+    overview: () => ovState,
+    router: () => ({ subscribe(ev, fn) { if (ev === 'onResolved') onResolved = fn; return () => {}; } }),
+    dispose() {}
+  };
+  p.document.querySelector = sel => (sel === '[data-testid="overview-panel-host"]' ? hostEl : null);
+
+  try {
+    vm.runInContext(source, p.context);
+    assert.equal(roInstances.length, 1);
+    assert.deepEqual(roInstances[0].observed, [hostEl]);
+    assert.equal(mqlInstances.length, 1);
+    assert.equal(mqlInstances[0].media, '(resolution: 1.5dppx)');
+
+    // 1. Host ResizeObserver ignores initial observe & height-only updates, promotes on horizontal width change
+    ovState.breakpoint = 'small';
+    roInstances[0].trigger(1707);
+    assert.equal(ovCalls.length, 0);
+    roInstances[0].trigger(1707);
+    assert.equal(ovCalls.length, 0);
+    roInstances[0].trigger(930);
+    assert.equal(ovCalls.length, 1);
+    assert.equal(ovState.breakpoint, 'medium');
+
+    // 2. Mixed-DPI switch (1.5 -> 1.0) re-arms DPR watcher; late flip after 140ms is caught by 420ms settle timer
+    fakeNow += 200;
+    mqlInstances[0].fire(1.0);
+    assert.equal(mqlInstances.length, 2);
+    assert.equal(mqlInstances[1].media, '(resolution: 1dppx)');
+    for (const t of [...scheduledTimers]) {
+      if (!t.cleared && t.delay === 140) { t.cleared = true; t.cb(); }
+    }
+    ovState.breakpoint = 'small';
+    fakeNow += 280;
+    for (const t of [...scheduledTimers]) {
+      if (!t.cleared && t.delay === 420) { t.cleared = true; t.cb(); }
+    }
+    assert.equal(ovCalls.length, 2);
+    assert.equal(ovState.breakpoint, 'medium');
+
+    // 3. Native revert within <60ms cooldown schedules coalesced retry instead of silently dropping
+    fakeNow += 20;
+    ovState.breakpoint = 'small';
+    onResolved();
+    assert.equal(ovCalls.length, 2);
+    fakeNow += 70;
+    for (const t of [...scheduledTimers]) {
+      if (!t.cleared && t.delay > 0 && t.delay < 140) { t.cleared = true; t.cb(); }
+    }
+    assert.equal(ovCalls.length, 3);
+    assert.equal(ovState.breakpoint, 'medium');
+
+    p.context.__agyPowertools.dispose();
+    assert.equal(roInstances[0].disconnected, true);
+    assert.equal(mqlInstances[1].handlers.size, 0);
+  } finally {
+    p.context.__agyPowertools?.dispose?.();
+  }
+});
+
+test('pinOverview periodicRefresh self-heals missing/overlay Overview, caps burst retries, and respects manual close', async () => {
+  const p = page(true);
+  let fakeNow = 30_000;
+  const scheduledTimers = [];
+  const intervals = [];
+  let timerSeq = 1;
+  const roInstances = [];
+  const mqlInstances = [];
+  let panelPresent = true;
+  let overlayHostPresent = false;
+  const hostEl = { isConnected: true };
+  let revertInPlace = false;
+  let setBpCalls = 0;
+  const overlayCalls = [];
+  let onResolved = null;
+  const ovState = {
+    cascadeId: 'conv-dpi-2',
+    presentation: 'panel',
+    hostMounted: true,
+    breakpoint: 'medium',
+    isOpen: true,
+    overlayOpen: false,
+    isPanelVisible: true,
+    setBreakpoint(bp) {
+      setBpCalls++;
+      ovState.breakpoint = revertInPlace ? 'small' : bp;
+      ovState.isPanelVisible = ovState.breakpoint !== 'small' && ovState.isOpen;
+    },
+    setOverlayOpen(v) { overlayCalls.push(v); ovState.overlayOpen = v; }
+  };
+
+  p.context.Date = class MockDate extends Date { static now() { return fakeNow; } };
+  p.context.setTimeout = (cb, delay) => {
+    const id = timerSeq++;
+    scheduledTimers.push({ id, cb, delay, cleared: false });
+    return id;
+  };
+  p.context.clearTimeout = id => {
+    const item = scheduledTimers.find(t => t.id === id);
+    if (item) item.cleared = true;
+  };
+  p.context.setInterval = (cb, delay) => { intervals.push({ cb, delay }); return intervals.length; };
+  p.context.ResizeObserver = class {
+    constructor(cb) { this.cb = cb; this.disconnected = false; roInstances.push(this); }
+    observe() {}
+    disconnect() { this.disconnected = true; }
+  };
+  p.context.window = {
+    devicePixelRatio: 1.5,
+    addEventListener() {},
+    matchMedia(query) {
+      const mql = {
+        media: query, handlers: new Set(),
+        addEventListener(ev, fn) { if (ev === 'change') this.handlers.add(fn); },
+        removeEventListener(ev, fn) { if (ev === 'change') this.handlers.delete(fn); }
+      };
+      mqlInstances.push(mql);
+      return mql;
+    }
+  };
+  p.context.location = { pathname: '/c/conv-dpi-2' };
+  p.context.__agyInitialSettings = { enabled: true, pinOverview: true, keepOverviewOpen: true, keepTurnOutline: false };
+  p.context.__agyNativeAdapter = {
+    wrap: el => el,
+    overview: () => ovState,
+    router: () => ({ subscribe(ev, fn) { if (ev === 'onResolved') onResolved = fn; return () => {}; } }),
+    dispose() {}
+  };
+  p.document.querySelector = sel => {
+    if (sel === '[data-testid="overview-panel-host"]') return hostEl;
+    if (sel === '[data-testid="overview-panel"]') return panelPresent ? { isConnected: true } : null;
+    if (sel === '[data-testid="overview-panel-host-overlay"]') return overlayHostPresent ? { isConnected: true } : null;
+    return null;
+  };
+
+  try {
+    vm.runInContext(source, p.context);
+    const periodic = intervals.find(i => i.delay === 2000)?.cb;
+    assert.ok(periodic);
+
+    // 1. Burst cap stops adversarial native revert loops at 6 calls within 500ms
+    revertInPlace = true;
+    ovState.breakpoint = 'small';
+    for (let i = 0; i < 10; i++) {
+      onResolved();
+      fakeNow += 65;
+    }
+    assert.equal(setBpCalls, 6);
+
+    // 2. After burst window (>500ms), periodicRefresh heals missing panel & overlay-stuck panel
+    revertInPlace = false;
+    fakeNow += 600;
+    panelPresent = false;
+    ovState.breakpoint = 'small';
+    ovState.overlayOpen = true;
+    periodic();
+    assert.equal(ovState.breakpoint, 'medium');
+    assert.deepEqual(overlayCalls, [false]);
+
+    fakeNow += 600;
+    panelPresent = true;
+    overlayHostPresent = true;
+    ovState.breakpoint = 'small';
+    ovState.overlayOpen = true;
+    periodic();
+    assert.equal(ovState.breakpoint, 'medium');
+    assert.deepEqual(overlayCalls, [false, false]);
+
+    // 3. Clicking toggle-overview-panel while visible marks manual close; periodicRefresh respects it
+    overlayHostPresent = false;
+    ovState.isPanelVisible = true;
+    const clickHandlers = p.callbacks.get('click') || [];
+    for (const fn of clickHandlers) {
+      fn({ target: { closest: sel => sel === '[data-testid="toggle-overview-panel"]' ? {} : null } });
+    }
+    const callsBeforeClose = setBpCalls;
+    panelPresent = false;
+    ovState.breakpoint = 'small';
+    ovState.isPanelVisible = false;
+    fakeNow += 600;
+    periodic();
+    assert.equal(setBpCalls, callsBeforeClose);
+    assert.equal(ovState.breakpoint, 'small');
+
+    // 4. Disabling pinOverview cleans up ResizeObserver and DPR matchMedia listener
+    await p.context.__agyPowertools.syncSettings({ pinOverview: false });
+    assert.equal(roInstances[0].disconnected, true);
+    assert.equal(mqlInstances[0].handlers.size, 0);
+  } finally {
+    p.context.__agyPowertools?.dispose?.();
+  }
+});
+
+test('syncOverviewVisibility unfreezes overview ancestors stuck at opacity:0 after interrupted exit animations and cleans up on close/dispose', async () => {
+  const p = page(true);
+  let fakeNow = 40_000;
+  const scheduledTimers = [];
+  let timerSeq = 1;
+  const makeEl = (attrs = {}) => {
+    const map = new Map(Object.entries(attrs));
+    return {
+      isConnected: true,
+      parentElement: null,
+      animations: [],
+      getAttribute: k => (map.has(k) ? map.get(k) : null),
+      setAttribute: (k, v) => map.set(k, String(v)),
+      removeAttribute: k => map.delete(k),
+      hasAttribute: k => map.has(k),
+      getAnimations() { return this.animations; },
+      closest: () => null,
+      contains(target) {
+        for (let cur = target; cur; cur = cur.parentElement) if (cur === this) return true;
+        return false;
+      }
+    };
+  };
+  const hostEl = makeEl({ 'data-testid': 'overview-panel-host' });
+  const sibEl = makeEl({ 'data-testid': 'overview-panel-host-sibling' });
+  const panelEl = makeEl({ 'data-testid': 'overview-panel' });
+  sibEl.parentElement = hostEl;
+  panelEl.parentElement = sibEl;
+
+  let sibOpacity = '1';
+  let animCancelled = 0;
+  sibEl.animations = [{ cancel() { animCancelled++; } }];
+  const ovState = {
+    cascadeId: 'conv-unfreeze-1',
+    presentation: 'inline',
+    hostMounted: true,
+    breakpoint: 'medium',
+    isOpen: true,
+    overlayOpen: false,
+    isPanelVisible: true,
+    setBreakpoint(bp) { ovState.breakpoint = bp; },
+    setOverlayOpen(v) { ovState.overlayOpen = v; }
+  };
+
+  p.context.Date = class MockDate extends Date { static now() { return fakeNow; } };
+  p.context.setTimeout = (cb, delay) => {
+    const id = timerSeq++;
+    scheduledTimers.push({ id, cb, delay, cleared: false });
+    return id;
+  };
+  p.context.clearTimeout = id => {
+    const item = scheduledTimers.find(t => t.id === id);
+    if (item) item.cleared = true;
+  };
+  p.context.getComputedStyle = el => {
+    if (el === sibEl) return { opacity: sibOpacity, visibility: 'visible' };
+    return { opacity: '1', visibility: 'visible' };
+  };
+  p.context.window = { devicePixelRatio: 1.5, addEventListener() {} };
+  p.context.location = { pathname: '/c/conv-unfreeze-1' };
+  p.context.__agyInitialSettings = { enabled: true, pinOverview: true, keepOverviewOpen: true, keepTurnOutline: false };
+  p.context.__agyNativeAdapter = { wrap: el => el, overview: () => ovState, dispose() {} };
+  p.document.querySelector = sel => {
+    if (sel === '[data-testid="overview-panel-host"]') return hostEl;
+    if (sel === '[data-testid="overview-panel"]') return panelEl;
+    return null;
+  };
+
+  try {
+    vm.runInContext(source, p.context);
+    const densityCss = p.nodes.find(el => el.dataset?.agyDensityStyle === '')?.textContent || '';
+    assert.match(densityCss, /\[data-agy-ov-unfreeze\]\{opacity:1!important;transform:none!important;visibility:visible!important;pointer-events:auto!important\}/);
+    assert.equal(sibEl.hasAttribute('data-agy-ov-unfreeze'), false);
+
+    // Simulate interrupted exit animation finishing at opacity:0 while ov.isPanelVisible stays true
+    sibOpacity = '0';
+    for (const fn of p.callbacks.get('transitionend') || []) fn({ target: sibEl });
+    assert.equal(sibEl.hasAttribute('data-agy-ov-unfreeze'), true);
+    assert.equal(hostEl.hasAttribute('data-agy-ov-unfreeze'), false);
+    assert.equal(animCancelled, 1);
+
+    // Clicking toggle-overview-panel while visible clears unfreeze so close animation can run
+    for (const fn of p.callbacks.get('click') || []) {
+      fn({ target: { closest: sel => sel === '[data-testid="toggle-overview-panel"]' ? {} : null } });
+    }
+    assert.equal(sibEl.hasAttribute('data-agy-ov-unfreeze'), false);
+
+    // Re-open, freeze again, then dispose -> cleans up cleanly
+    ovState.isPanelVisible = false;
+    for (const fn of p.callbacks.get('click') || []) {
+      fn({ target: { closest: sel => sel === '[data-testid="toggle-overview-panel"]' ? {} : null } });
+    }
+    ovState.isPanelVisible = true;
+    for (const fn of p.callbacks.get('animationend') || []) fn({ target: sibEl });
+    assert.equal(sibEl.hasAttribute('data-agy-ov-unfreeze'), true);
+    p.context.__agyPowertools.dispose();
+    assert.equal(sibEl.hasAttribute('data-agy-ov-unfreeze'), false);
+  } finally {
+    p.context.__agyPowertools?.dispose?.();
+  }
+});
+
+test('syncOverviewVisibility handles large-mode parent freeze with pinOverview=false, skips overlay/dropdown, honors keyboard close and master disable, and prunes detached nodes', async () => {
+  const p = page(true);
+  let fakeNow = 50_000;
+  const scheduledTimers = [];
+  let timerSeq = 1;
+  const winResizeListeners = new Set();
+  const makeEl = (attrs = {}) => {
+    const map = new Map(Object.entries(attrs));
+    return {
+      isConnected: true,
+      parentElement: null,
+      getAttribute: k => (map.has(k) ? map.get(k) : null),
+      setAttribute: (k, v) => map.set(k, String(v)),
+      removeAttribute: k => map.delete(k),
+      hasAttribute: k => map.has(k),
+      closest(sel) {
+        for (let cur = this; cur; cur = cur.parentElement) {
+          if (sel.includes('overview-panel-host-overlay') && cur.getAttribute('data-testid') === 'overview-panel-host-overlay') return cur;
+        }
+        return null;
+      }
+    };
+  };
+  const hostEl = makeEl({ 'data-testid': 'overview-panel-host' });
+  let wrapEl = makeEl();
+  let panelEl = makeEl({ 'data-testid': 'overview-panel' });
+  wrapEl.parentElement = hostEl;
+  panelEl.parentElement = wrapEl;
+
+  let wrapOpacity = '1';
+  let onResolved = null;
+  const ovState = {
+    cascadeId: 'conv-large-1',
+    presentation: 'inline',
+    hostMounted: true,
+    breakpoint: 'large',
+    isOpen: true,
+    overlayOpen: false,
+    isPanelVisible: true,
+    setBreakpoint(bp) { ovState.breakpoint = bp; },
+    setOverlayOpen(v) { ovState.overlayOpen = v; }
+  };
+
+  p.context.Date = class MockDate extends Date { static now() { return fakeNow; } };
+  p.context.setTimeout = (cb, delay) => {
+    const id = timerSeq++;
+    scheduledTimers.push({ id, cb, delay, cleared: false });
+    return id;
+  };
+  p.context.clearTimeout = id => {
+    const item = scheduledTimers.find(t => t.id === id);
+    if (item) item.cleared = true;
+  };
+  p.context.getComputedStyle = el => (el === wrapEl ? { opacity: wrapOpacity, visibility: 'visible' } : { opacity: '1', visibility: 'visible' });
+  p.context.window = {
+    devicePixelRatio: 1,
+    addEventListener(type, fn) { if (type === 'resize') winResizeListeners.add(fn); }
+  };
+  p.context.location = { pathname: '/c/conv-large-1' };
+  p.context.__agyInitialSettings = { enabled: true, pinOverview: false, keepOverviewOpen: true, keepTurnOutline: false };
+  p.context.__agyNativeAdapter = {
+    wrap: el => el,
+    overview: () => ovState,
+    router: () => ({ subscribe(ev, fn) { if (ev === 'onResolved') onResolved = fn; return () => {}; } }),
+    dispose() {}
+  };
+  p.document.querySelector = sel => {
+    if (sel === '[data-testid="overview-panel-host"]') return hostEl;
+    if (sel === '[data-testid="overview-panel"]') return panelEl;
+    return null;
+  };
+
+  try {
+    vm.runInContext(source, p.context);
+
+    // 1. With pinOverview=false & keepOverviewOpen=true, window resize schedules 900ms settle timer;
+    //    an intervening mount() must NOT wipe that timer, and late opacity:0 freeze in large mode is unfrozen
+    fakeNow += 200;
+    for (const fn of winResizeListeners) fn();
+    onResolved();
+    wrapOpacity = '0';
+    fakeNow += 910;
+    for (const t of [...scheduledTimers]) {
+      if (!t.cleared && t.delay === 900) { t.cleared = true; t.cb(); }
+    }
+    assert.equal(wrapEl.hasAttribute('data-agy-ov-unfreeze'), true);
+    assert.equal(hostEl.hasAttribute('data-agy-ov-unfreeze'), false);
+
+    // 2. Remounting a new wrapper prunes the detached old wrapper cleanly
+    const oldWrap = wrapEl;
+    oldWrap.isConnected = false;
+    wrapEl = makeEl();
+    panelEl = makeEl({ 'data-testid': 'overview-panel' });
+    wrapEl.parentElement = hostEl;
+    panelEl.parentElement = wrapEl;
+    onResolved();
+    assert.equal(oldWrap.hasAttribute('data-agy-ov-unfreeze'), false);
+    assert.equal(wrapEl.hasAttribute('data-agy-ov-unfreeze'), true);
+
+    // 3. Keyboard close (Ctrl+Alt+O -> isOpen=false, isPanelVisible=false) clears unfreeze
+    ovState.isOpen = false;
+    ovState.isPanelVisible = false;
+    onResolved();
+    assert.equal(wrapEl.hasAttribute('data-agy-ov-unfreeze'), false);
+
+    // 4. Overlay host & dropdown presentation are never unfrozen
+    ovState.isOpen = true;
+    ovState.isPanelVisible = true;
+    wrapEl.setAttribute('data-testid', 'overview-panel-host-overlay');
+    onResolved();
+    assert.equal(wrapEl.hasAttribute('data-agy-ov-unfreeze'), false);
+    wrapEl.removeAttribute('data-testid');
+    ovState.presentation = 'dropdown';
+    onResolved();
+    assert.equal(wrapEl.hasAttribute('data-agy-ov-unfreeze'), false);
+
+    // 5. Re-unfreeze, then master disable (enabled=false) clears attribute cleanly
+    ovState.presentation = 'inline';
+    onResolved();
+    assert.equal(wrapEl.hasAttribute('data-agy-ov-unfreeze'), true);
+    await p.context.__agyPowertools.syncSettings({ enabled: false });
+    assert.equal(wrapEl.hasAttribute('data-agy-ov-unfreeze'), false);
+  } finally {
+    p.context.__agyPowertools?.dispose?.();
+  }
 });

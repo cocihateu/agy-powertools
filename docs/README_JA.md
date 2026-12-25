@@ -8,12 +8,12 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.42%2B-0f172a" height="20" alt="Antigravity 2.33-2.42+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.43%2B-0f172a" height="20" alt="Antigravity 2.33-2.43+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
   <!-- plugin-badges:end -->
-  <p><a href="../README.md">简体中文</a> | <a href="README_ZH_TW.md">繁體中文</a> | <a href="../README_EN.md">English</a> | <a href="README_FR.md">Français</a> | <strong>日本語</strong> | <a href="README_KO.md">한국어</a> | <a href="README_DE.md">Deutsch</a> | <a href="README_ES.md">Español</a> | <a href="README_RU.md">Русский</a> | <a href="README_VI.md">Tiếng Việt</a> | <a href="README_PT_BR.md">Português (BR)</a> | <a href="README_TR.md">Türkçe</a> | <a href="README_TH.md">ไทย</a></p>
+  <p><a href="../README.md">简体中文</a> | <a href="README_ZH_TW.md">繁體中文</a> | <a href="../README_EN.md">English</a> | <a href="README_FR.md">Français</a> | <strong>日本語</strong> | <a href="README_KO.md">한국어</a> | <a href="README_DE.md">Deutsch</a> | <a href="README_ES.md">Español</a> | <a href="README_RU.md">Русский</a> | <a href="README_VI.md">Tiếng Việt</a> | <a href="README_PT_BR.md">Português (BR)</a> | <a href="README_TR.md">Türkçe</a> | <a href="README_TH.md">ไทย</a> | <a href="README_AR.md">العربية</a></p>
   <p>
     <a href="#スクリーンショット">スクリーンショット</a> |
     <a href="#主な機能">主な機能</a> |
@@ -327,6 +327,97 @@ sh ./install.sh
 
 ## 変更履歴
 
+### v2.21.0-beta.28
+
+**新機能**
+- **quota** 週間クォータの消費曲線が 1 週間分の記録を保持するように変更。目盛りと日付を追加し、カーソルを合わせると各時点の残量を確認できます (#854, PR #855)
+
+**不具合修正**
+- **fonts** インストール済みフォントが多い環境で、フォント一覧を開くとアプリが固まる問題を修正 (#838, PR #848)
+- **remote-control** 他のデバイスの会話が読み込み中のままになり、過去のメッセージも読み込めないことが多い問題を修正 (#845, PR #849)
+
+### v2.21.0-beta.27
+
+**新機能**
+- **sidebar** サイドバーにデバイス切り替えを追加。プロジェクト、会話、ピン留め、実行中の会話をデバイス別に絞り込めます。既定ではオフ (#805, PR #846)
+- **quota** ローカルのオフラインクォータ記録を 1 件ずつ削除できるように変更。削除されるのはこのデバイスの記録のみで、そのアカウントに再度ログインすると再び表示されます (#842)
+- **subagents** 「常に上の権限を使用」スイッチを追加。オンにするとサブエージェントは設定で選んだ権限に固定され、メイン会話から下げられません。既定ではオフ (#836)
+
+### v2.21.0-beta.26
+
+**不具合修正**
+- **accounts** クォータを使い切っていてもわずかに残量が表示される場合に、アカウントが自動で切り替わらない問題を修正。Orchestrator (Neon / Carbon) やカスタムプロバイダーのモデルでも候補アカウントを選べるようになり、現在のモデルに対応しないアカウントには切り替わりません (#833)
+- **auto-allow** Antigravity 公式の日本語など英語以外の表示で、権限確認の自動許可が動作しない問題を修正 (#840)
+- **providers** CommandCode へのリクエストが、セッション ID がないために拒否される問題を修正 (#839)
+- **updates** 外部サブエージェントの実行中は自動更新を延期し、実行中の作業を中断しないように変更 (PR #844)
+- **install** `.gemini` が exFAT ドライブにある場合にインストールと更新が失敗する問題を修正 (#843)
+- **git** タグと同名のブランチが入力欄の一覧に正しく表示されず、切り替えられない問題を修正 (PR #834)
+
+<details>
+<summary>v2.21.0-beta.25 / v2.20.0</summary>
+
+### v2.21.0-beta.25
+
+**不具合修正**
+- **prompt-enhance** プロンプト強化で `@ファイル` 参照とスラッシュコマンドが失われる問題を修正。質問の下書きは質問のまま保たれ、コード変更の依頼に変わりません
+- **overview** 拡大率の異なるディスプレイ間でウィンドウを移動すると、右側の概要パネルが消える問題を修正 (PR #832)
+- **proxy** パスワードのみのプロキシが、アプリ内での再起動後にパスワードを失い接続できなくなる問題を修正 (PR #827)
+- **subagents** 別の会話が外部サブエージェントの待機を引き継いだ後も、完了時に元の会話が再開される問題を修正 (#828)
+- **drafts** リスト、見出し、引用を含むメッセージの送信後に、送信を確認できないという誤った警告が出る問題を修正 (PR #831)
+
+### v2.21.0-beta.24
+
+**新機能**
+- **intent** サイド質問（`/btw`）の入力欄で意図予測に対応。既存の入力欄の意図予測スイッチに従い、`Tab` で候補を採用できます (#793, PR #811)
+- **docs** アラビア語ガイドを追加 (#566, PR #809)
+
+**不具合修正**
+- **translate** 思考の終了後にブロック全体が再翻訳される問題を修正。翻訳済みの段落は保持し、不足分だけを翻訳します (#822)
+- **remote-control** 長い Remote Control 会話でコンテキスト、速度、使用量が表示されない問題を修正。極端に長い会話では引き続き表示されない場合があります (PR #810)
+- **quota** マルチアカウントが無効でアカウントのメールアドレスを取得できない場合に、異なるアカウントの週間クォータ記録が互いに影響する問題を修正 (#814)
+
+### v2.21.0-beta.23
+
+**不具合修正**
+- **compat** Antigravity 2.43.0 の設定行コンポーネント変更に対応し、アップデート後に互換性保護が作動してプラグインを読み込めなくなる問題を修正 (#817, #819, PR #812)
+- **i18n** Antigravity 2.42+ / 2.43.0 の公式多言語 UI におけるサイドバーグループ表示の同期、右クリックメニュー、最終回答のみコピー、ライブ状態取得、およびトルコ語の所要時間ラベル認識を修正 (PR #821)
+- **subagents** macOS でシンボリックリンク配下のワークスペースを使用している場合に、外部サブエージェントの相対パス画像チェックが誤検出される問題を修正
+
+### v2.21.0-beta.22
+
+**新機能**
+- **subagents** 外部サブエージェントで全バックエンド横断の画像添付（Native Codex、Claude Code、画像対応カスタムプロバイダー、画像対応連携アダプター）に対応し、モデルの画像対応可否を自動判定して非対応時は分かりやすく案内
+- **subagents** サブエージェントのサイドパネルおよび全画面入力欄で画像選択、スクリーンショット貼り付け、ドラッグ＆ドロップ添付（1 枚 5 MB 以下、最大 4 枚）に対応し、送信済みメッセージのサムネイル表示とクリック拡大プレビューを追加
+
+### v2.21.0-beta.21
+
+**不具合修正**
+- **overview** クォータ更新中も現在の週間集計期間を保持し、概要ページの週間使用量が当日集計と週間集計の間でちらつく不具合を修正
+- **quota** 以前の一時的な 100% 跳ね上がりによりサイクル途中で固定されていた週間クォータ記録を自動修復し、消費履歴を保ったまま 1 週間分の集計を復元
+
+### v2.21.0-beta.20
+
+**新機能**
+- **cloud-sync** クラウド同期に S3 互換オブジェクトストレージ（Cloudflare R2、AWS S3、MinIO、Backblaze B2 等）を追加し、設定画面で WebDAV / S3 を切り替え可能に（認証情報は OS キーチェーンのみに保存、#383, PR #787, PR #788）
+- **providers** カスタム AI プロバイダーごとに任意の HTTP リクエストヘッダー（1 行ごとの `Name: value` または JSON オブジェクト）を設定可能にし、モデル取得、接続テスト、翻訳、入力予測、プロンプト改善、外部サブエージェントへ反映（別オリジン転送時は自動除去しエラー出力もマスク、PR #798）
+- **plugins** コミュニティ連携拡張カタログに Project Style（プロジェクト別の配色、アイコン、未読バッジ設定、PR #791）および Command Hang Guard（バックグラウンドコマンド通知タイムアウトを上限管理、PR #808）を追加
+
+**不具合修正**
+- **settings** 翻訳セクション上部に「翻訳先の言語」を「翻訳エンジン」と並べて集約し、3 つのサブパネル内の重複メニューと非 AI エンジン時の空パネルを削除 (#807)
+- **quota** 週間クォータのリセット時刻の微小な変動、一時的な 100% 跳ね上がり、リセット後の空白時間によるサイクル開始時刻の誤算を修正
+- **sidebar** 終了済み会話や残留サブエージェントの稼働状態を抑止し、サイドバーの稼働エフェクトやバッジが消えずに残る不具合を修正 (PR #792)
+- **sidebar** 起動時にサイドバーの描画が遅れた場合でもプロジェクトごとの表示会話数上限を再適用するよう修正 (#800, PR #804)
+- **drafts** スラッシュコマンド補完メニューや単独スラッシュコマンドを送信追跡から除外し、2 分後に未送信と誤警告される不具合を修正 (#797, PR #803)
+- **providers** カスタムプロバイダーの API キー上限を 512 文字から 8192 文字へ引き上げ、不正な保存項目をスキップした際に警告を出力 (#801, PR #802)
+- **intent** 入力予測で Gemini 推論モデルの出力トークン上限を引き上げ、推論消費により候補が空になる不具合を修正 (#795, PR #796)
+- **companion** 設定変更、ウィンドウ再フォーカス、ワーカー完了時に連携アダプターのクォータを自動更新 (PR #790)
+- **macos** リネームや再パッケージされた Antigravity.app をファイル名だけでなくアプリ識別子でも検出するよう修正 (PR #786)
+
+### v2.21.0-beta.19
+
+**不具合修正**
+- **codex** Codex 外部サブエージェントのファイル編集が `(+0 -0)` と表示される不具合を修正し、ローカルセッション記録から実際の増減行数と差分を復元（取得不可時は操作種別を表示）
+
 ### v2.21.0-beta.18
 
 **新機能**
@@ -360,9 +451,6 @@ sh ./install.sh
 **不具合修正**
 - **pricing** Google AI Studio 価格ページの解析を強化し、非チャットモデルとインラインのストレージ単価表記を除外 (PR #765)
 - **webdav** WSL 環境で WebDAV パスワード保存時に Windows 資格情報マネージャーを利用できず失敗する不具合を修正 (#767, PR #769)
-
-<details>
-<summary>v2.21.0-beta.15 / v2.20.0</summary>
 
 ### v2.21.0-beta.15
 
